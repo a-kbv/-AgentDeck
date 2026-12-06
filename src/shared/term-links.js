@@ -1,7 +1,9 @@
 // A picture's path in a terminal's text (workspace-ui.js makes it a link that opens the picture): where such paths
-// are in a line, and which whole paths of the terminal's computer one of them may mean. Pure; a classic script of the
-// manager's page, and a module for the tests and for the host, which finds the pictures a prompt names in the same
-// way (host/session-items.js) - so it is kept where the headless host's files are.
+// are in a line, and which whole paths of the terminal's computer one of them may mean; at the end, how the line a
+// row is part of is read from xterm's buffer. Pure; a classic script of the manager's page, and a module for the
+// tests, for the host, which finds the pictures a prompt names in the same way (host/session-items.js) - so it is
+// kept where the headless host's files are - and for the phone, where a tap on such a path shows the picture too
+// (mobile/src/term-pictures.js).
 //
 // An agent seldom writes the whole path. It names a folder once ("The pictures are in .ai/shots/:") and then the
 // files alone, and it may work in another folder than the terminal started in (a worktree it names somewhere near).
@@ -143,6 +145,69 @@ function imageCandidates(path, cwd, near = [], own = "") {
   return out;
 }
 
+// ---------- a terminal's buffer (xterm's): the line a row is part of, and the lines around it ----------
+// For the desktop's panes (workspace-ui.js) and the phone's terminal (mobile/src/term-pictures.js) alike: the phone
+// draws the terminal at the host's size, so its rows are wrapped and painted as the desktop's are.
+const TERM_IMAGE_ROWS = 20;               // rows one wrapped line may take here
+const TERM_IMAGE_NEAR = { above: 40, below: 15 };
+// Paths that are certainly not there; any other answer (offline, a computer without "Files") is said as it is.
+const TERM_IMAGE_ABSENT = new Set(["fileMissing", "notFile", "notFolder", "folderNotAbsolute", "invalidData", "networkPath", "fileDenied"]);
+// Whether the buffer's row goes on from the one above: it has the terminal's mark of a wrapped row, and the last cell
+// of the row above holds something. The mark alone is not enough: a program that paints the whole screen (Claude
+// Code's full-screen view) writes new text over a row and leaves the mark of what was wrapped there before. A row the
+// terminal really wrapped is full to its last column, and a row painted anew ends in cells that were erased or never
+// written, so the test is that cell's code: none for an erased or untouched cell, while a blank that was written has
+// one, as any character - a wrapped path with a blank at the row's end stays one line. A real wrap leaves that cell
+// empty in one case only: a wide character that did not fit went to the next row whole, which is then seen by the
+// row beginning with a wide character after a written cell.
+// The limit: a painted row that is written to its last column (a frame, text padded with written blanks) still joins
+// the marked row under it. A folder it names is then found as one of the picture's own line.
+function isTermRowJoined(buf, row) {
+  const line = buf.getLine(row), above = row > 0 ? buf.getLine(row - 1) : null;
+  if (!line?.isWrapped || !above) return false;
+  // No width: the second half of a wide character, which has no code of its own.
+  const written = x => { const cell = above.getCell(x); return Boolean(cell && (!cell.getWidth() || cell.getCode())); };
+  return written(above.length - 1) || (line.getCell(0)?.getWidth() === 2 && written(above.length - 2));
+}
+// The line the buffer's row `row` (from 0) is part of: its text, and for each character the row and the columns of
+// its cell (a wide character takes two, so the text's offsets are not columns).
+function readTermLine(term, row) {
+  const buf = term.buffer.active;
+  let first = row, last = row;
+  while (first > 0 && row - first < TERM_IMAGE_ROWS && isTermRowJoined(buf, first)) first--;
+  while (last - row < TERM_IMAGE_ROWS && isTermRowJoined(buf, last + 1)) last++;
+  let text = "";
+  const cells = [];
+  for (let r = first; r <= last; r++) {
+    const line = buf.getLine(r);
+    for (let x = 0; line && x < line.length; x++) {
+      const cell = line.getCell(x), width = cell?.getWidth();
+      if (!width) continue;
+      const chars = cell.getChars() || " ";
+      text += chars;
+      for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, end: x + width, y: r + 1 });
+    }
+  }
+  return { text, cells, first, last };
+}
+// The lines around the rows first..last, the nearest first. A line the terminal wrapped is one line here too: a long
+// path that goes on in the next row is a whole path.
+function readTermNear(term, first, last) {
+  const buf = term.buffer.active, lines = [];
+  let from = Math.max(0, first - TERM_IMAGE_NEAR.above);
+  for (let n = 0; from > 0 && n < TERM_IMAGE_ROWS && isTermRowJoined(buf, from); n++) from--;
+  for (let r = from; r <= last + TERM_IMAGE_NEAR.below + TERM_IMAGE_ROWS; r++) {
+    const line = buf.getLine(r);
+    if (!line) break;
+    const text = line.translateToString(!isTermRowJoined(buf, r + 1));
+    if (isTermRowJoined(buf, r) && lines.length) lines.at(-1).text += text;
+    else if (r > last + TERM_IMAGE_NEAR.below) break;
+    else lines.push({ text, row: r });
+  }
+  const away = l => (l.row < first ? first - l.row : l.row - last);
+  return lines.filter(l => (l.row < first || l.row > last) && l.text.trim()).sort((a, b) => away(a) - away(b)).map(l => l.text);
+}
+
 if (typeof module === "object" && module.exports) {
-  module.exports = { findImagePaths, findFolders, imageCandidates, isImagePath, isWholePath };
+  module.exports = { findImagePaths, findFolders, imageCandidates, isImagePath, isWholePath, isTermRowJoined, readTermLine, readTermNear, TERM_IMAGE_ABSENT };
 }

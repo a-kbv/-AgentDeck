@@ -13,9 +13,11 @@
 // while held - and the tool row: a field for a message written with the phone's own keyboard and sent as one paste
 // (with Enter or without; the draft is the session's), a picture (taken or chosen, made smaller, put on the computer,
 // its path pasted), paste. In the header: the session's messages (the chat view) and "More" - Fit to phone, the text
-// size (kept across restarts), copying what is on the screen or the last lines, a terminal in the same folder, the
-// computer's ports (screens/ports.js: forwarded to the phone and opened in the app; an address in the terminal's text
-// is never a link), Stop.
+// size (kept across restarts), copying what is on the screen or the last lines, the session's pictures
+// (screens/pictures.js), a terminal in the same folder, the computer's ports (screens/ports.js: forwarded to the phone
+// and opened in the app; an address in the terminal's text is never a link), Stop.
+// A tap on a picture's path in the text shows the picture, read from the terminal's computer ("a picture's path"
+// below) - instead of bringing the keyboard up, which a tap anywhere else does.
 // Under the header, while the session waits for the user: what for.
 // "Fit to phone" is the one thing that resizes the host's terminal - it takes the size, to what fits here at the
 // readable size - and pressing it again gives the size back; so does leaving (the view detaches, and the host hands
@@ -36,6 +38,11 @@ import { header, wireBack, closeAsk } from "./parts.js";
 import { keyStrip, wireStrip } from "./keys.js";
 import { openPorts } from "./ports.js";
 import * as select from "../select.js";
+import { pictureAt, candidates, locate } from "../term-pictures.js";
+import { canList } from "../session-pictures.js";
+import { createRemoteFiles, bytesText } from "../files.js";
+import { nativeFiles } from "../files-native.js";
+import { openViewer } from "./viewer.js";
 
 const READ_DEFAULT = 12, READ_MIN = 8, READ_MAX = 22; // the readable font: what "Fit to phone" sizes the host's terminal for
 const MIN_PX = 3, MAX_PX = 30;
@@ -45,6 +52,7 @@ const TAP_MS = 300, DOUBLE_MS = 320, MOVE_PX = 8;
 // the finger, a line every EDGE_MS - once the finger came EDGE_TOWARDS px towards that edge (select.edgeScroll).
 const LONG_MS = 450, EDGE_PX = 28, EDGE_TOWARDS = 8, EDGE_MS = 60;
 const NEAR_CELLS = 2;         // a long press on a blank takes a word this near in its row (select.wordNear)
+const PATH_NEAR = 1;          // a tap this many cells beside a picture's path, in its row, is a tap on it
 const HANDLE_PX = 18;         // a selection handle's size (style.css .sel-handle)
 const BAR_GAP = 8;            // the selection bar's distance from the view's edge (style.css .term-sel)
 // Scrolling: a wheel notch to a program for this many lines' height of a drag, at most so many notches or keys for one
@@ -217,8 +225,8 @@ export function render(el, ctx, p) {
       if (tab?.id) ctx.go("terminal", { node: p.node, term: tab.id, title: tab.title || baseName(cwd) });
     } catch (e) { ctx.fail(e); }
   }
-  // "More": what is used now and then - the size, the text's size, copying, the chat view, a shell here, Ports, the
-  // files in this terminal's folder, Stop.
+  // "More": what is used now and then - the size, the text's size, copying, the chat view, the session's pictures, a
+  // shell here, Ports, the files in this terminal's folder, Stop.
   async function more() {
     const x = sessionOf(), mine = isMine(), cwd = x?.cwd || store.tab(p.node, p.term)?.cwd || "";
     const pick = await ctx.menu([
@@ -227,6 +235,7 @@ export function render(el, ctx, p) {
       { key: "copy", icon: "copy", label: t("term.copyScreen") },
       { key: "copyLast", icon: "copy", label: t("term.copyLast", { n: COPY_LINES }) },
       x && !x.live?.unlinked ? { key: "chat", icon: "chat", label: t("term.chat") } : null,
+      x && !x.live?.unlinked && canList(x.agent) && handle?.online ? { key: "pictures", icon: "image", label: t("pictures.title") } : null,
       cwd && handle?.online ? { key: "shell", icon: "termPlus", label: t("session.shell") } : null,
       // Only where the app can listen (its Forward plugin: not in a browser); lit while this computer has a forward.
       ctx.forwards?.available ? { key: "ports", icon: "globe", label: t("ports.title"), on: ctx.forwards.list().some(f => f.node === p.node) } : null,
@@ -238,6 +247,7 @@ export function render(el, ctx, p) {
     else if (pick === "copy") copyText(bufferText(0));
     else if (pick === "copyLast") copyText(bufferText(COPY_LINES));
     else if (pick === "chat") openChat();
+    else if (pick === "pictures") ctx.go("pictures", { node: p.node, agent: x.agent, id: x.id, title: x.title });
     else if (pick === "shell") shellHere(cwd);
     else if (pick === "ports") openPorts(ctx, { node: p.node, term: p.term, cwd });
     else if (pick === "files") ctx.go("files", { node: p.node, path: cwd || "~" });
@@ -721,7 +731,13 @@ export function render(el, ctx, p) {
     }
     lastTap = { ...at, t: Date.now() };
     clearTimeout(tapTimer);
-    tapTimer = setTimeout(() => { if (!keyboardUp()) { kbRaisedAt = Date.now(); showKeyboard(); } }, TAP_MS);
+    // On a picture's path the tap shows the picture. Looked up now - by the time the tap is known to be a single one
+    // the text may have moved on - and acted on then, so a double tap there still zooms.
+    const hit = pictureAt(term, cellAt(at), PATH_NEAR);
+    tapTimer = setTimeout(() => {
+      if (hit) openPicture(hit);
+      else if (!keyboardUp()) { kbRaisedAt = Date.now(); showKeyboard(); }
+    }, TAP_MS);
   }, { passive: false, capture: true });
   wrap.addEventListener("touchcancel", e => { clearTimeout(longTimer); touchedAt = Date.now(); fingers = e.touches.length; stopEdge(); pan.style.transform = ""; g = null; drawSel(); }, { capture: true });
   // The view scrolled (a terminal taller than it): the selection's ends are elsewhere in it, and so may the bar be.
@@ -744,6 +760,34 @@ export function render(el, ctx, p) {
     const r = wrap.getBoundingClientRect();
     toggleZoomAt({ x: e.clientX - r.left, y: e.clientY - r.top });
   });
+
+  // ---------- a picture's path in the text ----------
+  // An agent names the screenshot it took, the file it read: a tap on such a path shows the picture, read from the
+  // terminal's computer through "Files", in the viewer over this screen - the terminal stays attached under it. The
+  // path is seldom whole, so the lines around it say where else to look and that computer is asked which of the few
+  // paths is a file (term-pictures.js, as the desktop's click does). The answer may take long and the user goes on
+  // meanwhile: it opens only over the terminal as it was asked from - no other tap since, no sheet come up.
+  let picAsk = 0, picViewer = null, remote = null;
+  const remoteFiles = () => (remote ||= createRemoteFiles({ provider: store.provider, node: p.node, plugin: nativeFiles(), whenOnline: ms => store.whenOnline(p.node, ms) }));
+  async function openPicture(hit) {
+    if (closed || picViewer) return;
+    if (!handle?.online) return ctx.toast(errorText("offline"));
+    const my = ++picAsk, name = baseName(hit.path);
+    const stale = () => closed || my !== picAsk || Boolean(document.querySelector(".sheet-backdrop"));
+    if (!sending) busy(t("term.pictureLooking", { name }));
+    try {
+      const found = await locate(candidates(hit, store.tab(p.node, p.term)?.cwd || sessionOf()?.cwd || ""), path => remoteFiles().stat(path), stale);
+      if (!found) return ctx.toast(t("term.pictureMissing", { name: hit.path, computer: nodeName }));
+      // What is typed while the picture shows is not the terminal's.
+      document.activeElement?.blur?.();
+      picViewer = openViewer({ name, sub: `${bytesText(found.size)} · ${nodeName}`, path: found.path },
+        opts => remoteFiles().preview(found.path, { name, size: found.size }, opts), { onClose: () => { picViewer = null; } });
+    } catch (e) {
+      if (e?.code !== "cancelled" && !closed) ctx.fail(e);
+    } finally {
+      if (my === picAsk && !sending) busy("");
+    }
+  }
 
   // ---------- keys ----------
   let typingUntil = 0, raf = 0;
@@ -1034,6 +1078,7 @@ export function render(el, ctx, p) {
     cancelAnimationFrame(raf);
     stopFling();
     ro.disconnect();
+    picViewer?.close();
     for (const off of offs) off();
     handle?.detach();
     term.dispose();

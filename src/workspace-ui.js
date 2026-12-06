@@ -145,66 +145,7 @@ function openTermLink(uri) {
 // the terminal runs on - this one or another - in the dialog of "Files" (files-ui.js previewFile). The path is seldom
 // whole, so the lines around it say where else to look (imageCandidates), and that computer is asked which of the
 // few paths is a file. A path the program's own interface broke over two rows is not one line to xterm, and is no link.
-const IMAGE_ROWS = 20;                    // rows one wrapped line may take here
-const IMAGE_NEAR = { above: 40, below: 15 };
-// Paths that are certainly not there; any other answer (offline, a computer without "Files") is said as it is.
-const IMAGE_ABSENT = new Set(["fileMissing", "notFile", "notFolder", "folderNotAbsolute", "invalidData", "networkPath", "fileDenied"]);
 let termImageAsk = 0;                     // the picture asked for last: an answer to an earlier click shows nothing
-// Whether the buffer's row goes on from the one above: it has the terminal's mark of a wrapped row, and the last cell
-// of the row above holds something. The mark alone is not enough: a program that paints the whole screen (Claude
-// Code's full-screen view) writes new text over a row and leaves the mark of what was wrapped there before. A row the
-// terminal really wrapped is full to its last column, and a row painted anew ends in cells that were erased or never
-// written, so the test is that cell's code: none for an erased or untouched cell, while a blank that was written has
-// one, as any character - a wrapped path with a blank at the row's end stays one line. A real wrap leaves that cell
-// empty in one case only: a wide character that did not fit went to the next row whole, which is then seen by the
-// row beginning with a wide character after a written cell.
-// The limit: a painted row that is written to its last column (a frame, text padded with written blanks) still joins
-// the marked row under it. A folder it names is then found as one of the picture's own line.
-function isTermRowJoined(buf, row) {
-  const line = buf.getLine(row), above = row > 0 ? buf.getLine(row - 1) : null;
-  if (!line?.isWrapped || !above) return false;
-  // No width: the second half of a wide character, which has no code of its own.
-  const written = x => { const cell = above.getCell(x); return Boolean(cell && (!cell.getWidth() || cell.getCode())); };
-  return written(above.length - 1) || (line.getCell(0)?.getWidth() === 2 && written(above.length - 2));
-}
-// The line the buffer's row `row` (from 0) is part of: its text, and for each character the row and the columns of
-// its cell (a wide character takes two, so the text's offsets are not columns).
-function readTermLine(term, row) {
-  const buf = term.buffer.active;
-  let first = row, last = row;
-  while (first > 0 && row - first < IMAGE_ROWS && isTermRowJoined(buf, first)) first--;
-  while (last - row < IMAGE_ROWS && isTermRowJoined(buf, last + 1)) last++;
-  let text = "";
-  const cells = [];
-  for (let r = first; r <= last; r++) {
-    const line = buf.getLine(r);
-    for (let x = 0; line && x < line.length; x++) {
-      const cell = line.getCell(x), width = cell?.getWidth();
-      if (!width) continue;
-      const chars = cell.getChars() || " ";
-      text += chars;
-      for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, end: x + width, y: r + 1 });
-    }
-  }
-  return { text, cells, first, last };
-}
-// The lines around the rows first..last, the nearest first. A line the terminal wrapped is one line here too: a long
-// path that goes on in the next row is a whole path.
-function readTermNear(term, first, last) {
-  const buf = term.buffer.active, lines = [];
-  let from = Math.max(0, first - IMAGE_NEAR.above);
-  for (let n = 0; from > 0 && n < IMAGE_ROWS && isTermRowJoined(buf, from); n++) from--;
-  for (let r = from; r <= last + IMAGE_NEAR.below + IMAGE_ROWS; r++) {
-    const line = buf.getLine(r);
-    if (!line) break;
-    const text = line.translateToString(!isTermRowJoined(buf, r + 1));
-    if (isTermRowJoined(buf, r) && lines.length) lines.at(-1).text += text;
-    else if (r > last + IMAGE_NEAR.below) break;
-    else lines.push({ text, row: r });
-  }
-  const away = l => (l.row < first ? first - l.row : l.row - last);
-  return lines.filter(l => (l.row < first || l.row > last) && l.text.trim()).sort((a, b) => away(a) - away(b)).map(l => l.text);
-}
 function watchImagePaths(term, id) {
   term.registerLinkProvider({
     provideLinks(y, done) {
@@ -247,7 +188,7 @@ async function openTermImage(id, file, near, own = "") {
     // The dialog says which path it is: the terminal's text named the file alone.
     if (r.value && !r.value.dir) return previewFile({ node, computer, path, name: file.split(/[\\/]/).pop(), showPath: true });
     // No answer about the path at all (offline, a computer without "Files"): the same would come for every other one.
-    if (r.error && !IMAGE_ABSENT.has(r.error)) return filesFailed({ name: computer }, r);
+    if (r.error && !TERM_IMAGE_ABSENT.has(r.error)) return filesFailed({ name: computer }, r);
   }
   toast(t("term.imageMissing", { name: file, computer }), true);
 }

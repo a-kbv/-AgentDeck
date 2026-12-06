@@ -12,8 +12,8 @@
 // a download or an upload, while a copy goes on on the computer.
 //
 // The logic is files.js (no DOM there; scripts/test-mobile-files.js runs it). The sheet, the folder dialog and the
-// viewer are .sheet-backdrop elements: the phone's Back closes them as it closes every sheet (main.js). Nothing is
-// asked on a timer except a running copy's progress.
+// viewer (viewer.js) are .sheet-backdrop elements: the phone's Back closes them as it closes every sheet (main.js).
+// Nothing is asked on a timer except a running copy's progress.
 //
 // Above the list, in a folder of a computer that can sort: a search field (only the names that hold what is typed,
 // asked of the computer a moment after the typing stops; its x and Escape clear it) and the order (a sheet: name
@@ -26,14 +26,11 @@ import { t, errorText, formatTime, formatDate } from "../i18n.js";
 import { esc, baseName } from "../util.js";
 import { icon, iconBtn } from "../icons.js";
 import { header, wireBack } from "./parts.js";
-import { renderMarkdown } from "../markdown.js";
-import { createRemoteFiles, crumbs, entryPath, tapAction, actionsFor, bytesText, filesOutdated, failure, ORDERS, orderOf } from "../files.js";
+import { createRemoteFiles, crumbs, entryPath, tapAction, actionsFor, bytesText, filesOutdated, ORDERS, orderOf } from "../files.js";
 import { nativeFiles } from "../files-native.js";
+import { overlay as makeOverlay, openViewer } from "./viewer.js";
 
 const LONG_MS = 500, MOVE_PX = 10;
-// A picture is capped by its bytes (files.js IMAGE_MAX), and a few bytes can stand for a great many pixels: one of
-// more than this is not drawn (64 megapixels are 256 MB once decoded - above any phone camera's photo).
-const IMAGE_PIXELS = 64e6;
 const HOME = "~";
 const ORDER_KEY = "agentdeck.files.order"; // the order chosen last (ORDERS key), on this phone only
 const FILTER_MS = 350;                       // the pause in typing after which the computer is asked
@@ -296,66 +293,21 @@ export function render(el, ctx, p) {
   };
 
   // ---------- an overlay (the viewer, the folder dialog) ----------
-  // A .sheet-backdrop of its own: Back and Escape close it (close() is also what main.js's click on it does).
+  // Each is closed with the screen (viewer.js: a .sheet-backdrop of its own, which Back and Escape close).
   function overlay(cls, html, onClose) {
-    const ov = document.createElement("div");
-    ov.className = `sheet-backdrop ${cls}`;
-    ov.innerHTML = html;
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      overlays.delete(close);
-      ov.remove();
-      onClose?.();
-    };
-    ov.addEventListener("click", e => { if (e.target === ov) close(); });
-    ov.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); close(); } });
-    overlays.add(close);
-    document.body.append(ov);
-    return { ov, close, get closed() { return closed; } };
+    const o = makeOverlay(cls, html, () => { overlays.delete(o.close); onClose?.(); });
+    overlays.add(o.close);
+    return o;
   }
 
   // A file looked at here: text, markdown or a picture, read whole (files.js caps them); closing stops the reading.
   // Not while a transfer runs: one piece at a time on the link (docs/FILES.md 3.3), the terminals beside it.
-  async function view(e) {
+  function view(e) {
     if (task) return ctx.toast(t("files.busy"));
-    const stop = new AbortController();
-    let url = "";
-    const v = overlay("files-viewer", `<div class="viewer" role="dialog" aria-modal="true" aria-label="${esc(e.name)}">
-      ${header(e.name, { back: true, sub: esc(`${bytesText(e.size)} · ${name}`), actions: files.canDownload && !files.noKeep ? iconBtn("download", t("files.download"), 'data-act="download"') : "" })}
-      <div class="viewer-body"><p class="empty"><i class="spinner accent"></i> <span>${esc(t("files.loading"))}</span></p></div></div>`,
-    () => { stop.abort(); if (url) URL.revokeObjectURL(url); });
-    const out = v.ov.querySelector(".viewer-body");
-    v.ov.querySelector("[data-act='back']").onclick = v.close;
-    const dl = v.ov.querySelector("[data-act='download']");
-    if (dl) dl.onclick = () => { v.close(); download(e); };
-    v.ov.querySelector("[data-act='back']").focus();
-    try {
-      const r = await files.preview(entryPath(folder, e), e, {
-        signal: stop.signal,
-        onProgress: pr => { if (pr.total > 256 * 1024) out.querySelector("span").textContent = `${t("files.loading")} ${t("files.progress", { done: bytesText(pr.bytes), total: bytesText(pr.total) })}`; }
-      });
-      if (v.closed) return;
-      if (r.kind === "image") {
-        // Loaded apart from the page first: its size in pixels is known once its head is read, and one that is too
-        // many of them is never put where it would be drawn.
-        url = URL.createObjectURL(r.blob);
-        const img = new Image();
-        img.alt = e.name;
-        await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(failure("notPicture")); img.src = url; });
-        if (v.closed) return;
-        if (img.naturalWidth * img.naturalHeight > IMAGE_PIXELS) throw failure("tooBigToView");
-        out.innerHTML = `<div class="viewer-image"></div>`;
-        out.firstElementChild.append(img);
-      } else if (r.kind === "markdown") out.innerHTML = `<div class="md viewer-md">${renderMarkdown(r.text)}</div>`;
-      else {
-        out.innerHTML = `<pre class="viewer-text"></pre>`;
-        out.firstElementChild.textContent = r.text;
-      }
-    } catch (err) {
-      if (!v.closed && err?.code !== "cancelled") out.innerHTML = `<p class="empty">${esc(errorText(err))}</p>`;
-    }
+    const path = entryPath(folder, e);
+    const v = openViewer({ name: e.name, sub: `${bytesText(e.size)} · ${name}`, download: files.canDownload && !files.noKeep ? () => download(e) : null },
+      opts => files.preview(path, e, opts), { onClose: () => overlays.delete(v.close) });
+    overlays.add(v.close);
   }
 
   // "Copy to…" / "Move to…": the computer's folders, starting in `start`; "New folder" makes one in the folder shown

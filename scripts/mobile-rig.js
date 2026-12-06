@@ -31,6 +31,8 @@ const { createLaunch } = require("../src/host/launch");
 const { equipTerminals, terminalEvents } = require("../src/host");
 const { HostError } = require("../src/host/errors");
 const sessionPreview = require("../src/host/session-preview");
+const sessionItems = require("../src/host/session-items");
+const zlib = require("node:zlib");
 const pairCode = require("../src/mesh/pair-code");
 
 const args = process.argv.slice(2);
@@ -58,6 +60,27 @@ const LINES = WIN
   ? "1..40 | ForEach-Object { 'line {0:d2}  the quick brown fox jumps over the lazy dog along a rather wide terminal line 0123456789' -f $_ }\r"
   : "for i in $(seq -w 1 40); do echo \"line $i  the quick brown fox jumps over the lazy dog along a rather wide terminal line 0123456789\"; done\r";
 const entry = inv => ({ id: inv.id, k: pairCode.hexToKey(inv.key), c: inv.code, n: inv.name, t: inv.kind });
+// A picture with nothing of this machine in it - a ground of one colour, lighter bars across it - as a PNG's bytes.
+function png(w, h, [r, g, b]) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const bar = Math.floor(y / 40) % 2, at = y * (w * 3 + 1);
+    for (let x = 0; x < w; x++) {
+      const k = bar && x > w * 0.1 && x < w * (0.35 + 0.5 * ((y * 7) % 11) / 11) ? 1.9 : 1;
+      raw.set([Math.min(255, r * k), Math.min(255, g * k), Math.min(255, b * k)], at + 1 + x * 3);
+    }
+  }
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let i = 0; i < 8; i++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = buf => { let c = 0xffffffff; for (const v of buf) c = table[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc(body), body.length + 4); return out; };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+// The screenshots of the first project: files in its shots/ folder, which a terminal's text and a prompt name.
+const SHOTS = { "login.png": png(1280, 800, [28, 52, 96]), "menu.png": png(900, 1600, [30, 84, 60]) };
+fs.mkdirSync(path.join(P(PROJECTS[0]), "shots"), { recursive: true });
+for (const [name, bytes] of Object.entries(SHOTS)) fs.writeFileSync(path.join(P(PROJECTS[0]), "shots", name), bytes);
 
 const now = Date.now();
 const live = [
@@ -67,7 +90,8 @@ const live = [
 ];
 
 // What a desktop serves: real terminals (equipped as host/index.js does), a snapshot with a few sessions, their
-// live status, one transcript with an answer in markdown.
+// live status, one transcript with an answer in markdown and with pictures - one pasted into a prompt, one the agent
+// read from a file, one a prompt only names by its path.
 function makeHost() {
   const dir = path.join(root, "host-data");
   fs.mkdirSync(dir, { recursive: true });
@@ -108,9 +132,16 @@ function makeHost() {
     ["user", "Write up the release plan."],
     ["assistant", answer]
   ];
-  fs.writeFileSync(transcript, msgs.map(([role, text], i) => JSON.stringify(role === "user"
+  const image = bytes => ({ type: "image", source: { type: "base64", media_type: "image/png", data: bytes.toString("base64") } });
+  const pictures = [
+    { type: "user", sessionId: "s-wait", timestamp: at, cwd: P(PROJECTS[0]), message: { role: "user", content: [{ type: "text", text: "What is wrong with the header in this screenshot?" }, image(png(1170, 2532, [70, 40, 90]))] } },
+    { type: "assistant", sessionId: "s-wait", timestamp: at, message: { role: "assistant", id: "p1", model: "demo", content: [{ type: "tool_use", id: "tool-1", name: "Read", input: { file_path: path.join(P(PROJECTS[0]), "shots", "login.png") } }] } },
+    { type: "user", sessionId: "s-wait", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: [image(SHOTS["login.png"])] }] } },
+    { type: "user", sessionId: "s-wait", timestamp: at, cwd: P(PROJECTS[0]), message: { role: "user", content: "Compare it with shots/menu.png and tell me which one is right." } }
+  ];
+  fs.writeFileSync(transcript, [...pictures, ...msgs.map(([role, text], i) => (role === "user"
     ? { type: "user", sessionId: "s-wait", timestamp: at, message: { role, content: text } }
-    : { type: "assistant", sessionId: "s-wait", timestamp: at, message: { role, content: [{ type: "text", text }], id: `m${i}`, model: "demo" } })).join("\n") + "\n");
+    : { type: "assistant", sessionId: "s-wait", timestamp: at, message: { role, content: [{ type: "text", text }], id: `m${i}`, model: "demo" } }))].map(x => JSON.stringify(x)).join("\n") + "\n");
   const sessions0 = [
     { agent: "Claude", id: "s-wait", cwd: P(PROJECTS[0]), title: "Build the release and report its build number", updatedAt: now - 60000, file: transcript },
     { agent: "Claude", id: "s-busy", cwd: P(PROJECTS[0]), title: "Mobile UI review", updatedAt: now - 5000 },
@@ -126,7 +157,8 @@ function makeHost() {
   Object.assign(host, {
     git: {}, setup: {}, sessions, home: work,
     sendText: createSendText({ terminals, liveSessions }),
-    findTranscript: () => "", preview: (s, o) => sessionPreview.preview(s, o)
+    findTranscript: () => "", preview: (s, o) => sessionPreview.preview(s, o),
+    items: s => sessionItems.items(s), image: (s, key) => sessionItems.image(s, key)
   });
   return host;
 }
@@ -173,6 +205,10 @@ function makeHost() {
   for (const id of [tWait, tBusy, tShell]) host.terminals.type(id, PROMPT);
   await sleep(600);
   for (const id of [tWait, tShell]) host.terminals.type(id, LINES);
+  // Pictures' paths in a terminal's text, as an agent names them: the folder once, then the files alone.
+  await sleep(600);
+  const say = WIN ? "Write-Output" : "echo";
+  host.terminals.type(tWait, `${say} 'The screenshots are in shots/:'; ${say} '  login.png and menu.png'; ${say} 'and one that is not there: shots/gone.png'\r`);
 
   const payload = async () => {
     const { t: _kind, ...relayNode } = entry(await h.call(selfR.id, "pair.invite"));

@@ -17,15 +17,13 @@ const crypto = require("node:crypto");
 const { readAt, lineChunks } = require("./file-chunks");
 const { NOISE_PROMPT } = require("./session-preview");
 const { findImagePaths, imageCandidates, isWholePath } = require("../shared/term-links");
+// What is kept of each kind, and what an answer of items() and image() must look like to whoever draws it - this
+// computer's window, another one's, a phone (shared/session-items-shape.js).
+const { IMAGES_MAX, FILES_MAX, LINKS_MAX, IMAGE_BYTES_MAX, LINK_MAX, PATH_MAX, IMAGE_TYPES, KEY, shapeItems, shapeImage } = require("../shared/session-items-shape");
 
-const IMAGES_MAX = 400, FILES_MAX = 2000, LINKS_MAX = 1000;   // the newest are kept
-const IMAGE_BYTES_MAX = 24 * 1024 * 1024;                     // of one picture's base64
 const LINE_BYTES_MAX = 4 * IMAGE_BYTES_MAX;                   // of a line a picture is listed from, and read from again
-const LINK_MAX = 2000, LINK_TEXT_MAX = 1024 * 1024;           // of one address; of a text that is looked through for them
-const PATH_MAX = 1024, NAME_MAX = 260;
+const LINK_TEXT_MAX = 1024 * 1024;                            // of a text that is looked through for addresses
 const CACHE_MAX = 40;
-// Only pictures a page may draw from a data: address without running anything (no SVG).
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const BLOB = Buffer.from('{"type":"api-request-blob"');
 const WRITES = { Write: "write", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit" };
 const URL_RE = /https?:\/\/[^\s<>"'`\x5c^{}|\[\]]+/g;
@@ -274,7 +272,6 @@ function items(session) {
 }
 // One picture of items(): key as it was listed. -> { type, data } (data: base64), or null when the line is no
 // longer that picture (the transcript was rewritten).
-const KEY = /^(\d{1,15})\.(\d{1,9})\.([amrco])\.(\d{1,6})(?:\.(\d{1,6}))?$/;
 async function image(session, key) {
   const m = KEY.exec(str(key));
   if (!m || !session?.file || (session.agent !== "Claude" && session.agent !== "Codex")) return null;
@@ -292,42 +289,6 @@ async function image(session, key) {
   const x = parse(buf.toString("utf8"));
   const b = session.agent === "Codex" ? codexBlock(x, m[3], Number(m[4])) : claudeBlock(x, m[3], Number(m[4]), Number(m[5] || 0));
   return b && IMAGE_TYPES.has(b.type) && typeof b.data === "string" && b.data.length <= IMAGE_BYTES_MAX ? { type: b.type, data: b.data } : null;
-}
-
-// An answer of items() as the page may draw it, whoever gave it - this computer or, over a link, another one whose
-// word is not taken for its shape: null (nothing to read), { error: "offline" | "update" | "failed" }, or the three
-// lists, each no longer than the host keeps and each item with the known fields alone, of their types and lengths.
-const text = (v, max) => str(v).slice(0, max);
-const count = v => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
-const whose = v => (v === "user" ? "user" : "session");
-const list = (v, max, item) => v.slice(0, max).map(x => (x && typeof x === "object" ? item(x) : null)).filter(Boolean);
-function shapeItems(r) {
-  if (r === null || r === undefined) return null;
-  if (typeof r !== "object") return { error: "failed" };
-  if (r.error) return { error: r.error === "offline" || r.error === "update" ? r.error : "failed" };
-  if (![r.images, r.files, r.links].every(Array.isArray)) return { error: "failed" };
-  return {
-    images: list(r.images, IMAGES_MAX, x => {
-      const key = KEY.test(str(x.key)) ? x.key : "", path = text(x.path, PATH_MAX);
-      if (!key && !path) return null;
-      return { key, at: count(x.at), from: whose(x.from), type: IMAGE_TYPES.has(x.type) ? x.type : "", bytes: count(x.bytes), path, name: text(x.name, NAME_MAX) };
-    }),
-    files: list(r.files, FILES_MAX, x => {
-      const path = text(x.path, PATH_MAX);
-      return path ? { path, name: text(x.name, NAME_MAX) || baseName(path), op: x.op === "write" ? "write" : "edit", at: count(x.at), n: Math.max(1, count(x.n)) } : null;
-    }),
-    links: list(r.links, LINKS_MAX, x => {
-      const url = str(x.url);
-      if (url.length > LINK_MAX || !/^https?:\/\//i.test(url)) return null;
-      try { if (!new URL(url).hostname) return null; } catch { return null; }
-      return { url, from: whose(x.from), at: count(x.at) };
-    })
-  };
-}
-// One picture of image() as the page's data: address, or "" when the answer is not a picture a page may draw.
-function shapeImage(r) {
-  const ok = r && typeof r === "object" && IMAGE_TYPES.has(r.type) && typeof r.data === "string" && r.data.length <= IMAGE_BYTES_MAX && /^[A-Za-z0-9+/]*={0,2}$/.test(r.data);
-  return ok ? `data:${r.type};base64,${r.data}` : "";
 }
 
 module.exports = { items, image, shapeItems, shapeImage, _test: { cache, addLinks, newState } };

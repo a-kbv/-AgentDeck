@@ -72,6 +72,7 @@ jobs:
       - run: npm run test:mobile-lock
       - run: npm run test:mobile-text
       - run: npm run test:mobile-select
+      - run: npm run test:mobile-pictures
       - name: Package (unpacked, no installer)
         run: npx electron-builder --win --dir --publish never
         env:

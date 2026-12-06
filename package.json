@@ -50,6 +50,7 @@
     "test:mobile-lock-live": "node scripts/test-mobile-lock-live.js",
     "test:mobile-text": "node scripts/test-mobile-text.js",
     "test:mobile-select": "node scripts/test-mobile-select.js",
+    "test:mobile-pictures": "node scripts/test-mobile-pictures.js",
     "test:shared-terminals": "node scripts/test-shared-terminals.js",
     "test:terminal-viewers": "node scripts/test-terminal-viewers.js",
     "test:host-restore": "node scripts/test-host-restore.js",

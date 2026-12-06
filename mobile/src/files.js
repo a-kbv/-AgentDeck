@@ -523,7 +523,10 @@ export function createRemoteFiles({ provider, node, plugin = null, whenOnline = 
     return follow(job, opts);
   }
 
-  return { canDownload: Boolean(plugin), get noKeep() { return noKeep(); }, folder, download, openFile, preview, upload, rename, mkdir, remove, transfer };
+  // One entry by its whole path -> { name, dir, link, size, mtime }; a path that is not there rejects (fileMissing).
+  const stat = path => call("files.stat", { path });
+
+  return { canDownload: Boolean(plugin), get noKeep() { return noKeep(); }, folder, stat, download, openFile, preview, upload, rename, mkdir, remove, transfer };
 }
 
 // ---------- a file a computer sends ----------

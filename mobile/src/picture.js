@@ -40,6 +40,25 @@ export async function shrink(file) {
   } finally { bmp.close?.(); }
 }
 
+// A picture made small for a list (the session's pictures, screens/pictures.js): its longer side at most `side` px,
+// as a JPEG over the viewer's dark ground where it was clear. -> a Blob; a picture the WebView cannot draw rejects.
+export async function thumbnail(blob, side = 360) {
+  const bmp = await createImageBitmap(blob);
+  try {
+    const size = fitSize(bmp.width, bmp.height, side);
+    const canvas = document.createElement("canvas");
+    canvas.width = size.w;
+    canvas.height = size.h;
+    const g = canvas.getContext("2d");
+    g.fillStyle = "#090b10";
+    g.fillRect(0, 0, size.w, size.h);
+    g.drawImage(bmp, 0, 0, size.w, size.h);
+    const out = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    if (!out) throw Object.assign(new Error("not a picture"), { code: "notPicture" });
+    return out;
+  } finally { bmp.close?.(); }
+}
+
 // A blob's bytes as base64 (what files.put takes).
 export function toBase64(blob) {
   return new Promise((resolve, reject) => {

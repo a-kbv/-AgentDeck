@@ -1,5 +1,6 @@
 // A session: its last messages (sessions.preview), what it waits for, a reply box and a row of quick keys for
-// the terminal it runs in, Stop, and the way to its terminal (or a shell in its folder). A session not in an
+// the terminal it runs in, Stop, and the way to its terminal (or a shell in its folder), its folder's files and its
+// pictures. A session not in an
 // AgentDeck terminal can only be watched and stopped; one not running can be resumed. While its computer is away
 // nothing can be done to it: the tools go, the status says "unreachable", the messages loaded before stay.
 // params: node, agent, id; title - what to call it until the computer lists it (a session just started); from -
@@ -17,6 +18,7 @@ import { header, wireBack, statusChip, metaLine, connNote, wireConn } from "./pa
 import { keyStrip, wireStrip } from "./keys.js";
 import { getDraft, setDraft } from "../drafts.js";
 import { renderMarkdown } from "../markdown.js";
+import { canList } from "../session-pictures.js";
 
 // [label or icon, what it sends]; a key with an icon is named by its aria label (keys.js).
 const QUICK = [
@@ -41,13 +43,16 @@ export function render(el, ctx, p) {
   el.innerHTML = `<div class="sess-head"></div><main class="body session"><div class="conn"></div><div class="msgs"></div></main><div class="dock"></div>`;
   const head = el.querySelector(".sess-head"), msgs = el.querySelector(".msgs"), dock = el.querySelector(".dock"), body = el.querySelector(".body"), conn = el.querySelector(".conn");
 
-  // The tools: a shell in the session's folder, its terminal, and Stop (Resume once it is not running) - Stop where
+  // The tools: the session's pictures, its folder's files, a shell in that folder, its terminal, and Stop (Resume once it is not running) - Stop where
   // the host can stop it (store.stopKind: its terminal, or a Claude session), Resume where it can be started again.
   function drawHead() {
     const x = item;
     const canStop = x?.online && (x.term || (x.status !== "stopped" && store.stopKind(p.node, p.agent, p.id)));
     const canResume = x && !x.term && x.online && x.status === "stopped";
     const actions = [
+      // A session with a terminal has its pictures in that terminal's "More": one more button here would leave a
+      // narrow phone's header no room for the title.
+      x?.online && !x.term && canList(p.agent) ? iconBtn("image", t("pictures.title"), 'data-act="pictures"') : "",
       x?.online ? iconBtn("folder", t("files.title"), 'data-act="files"') : "",
       x?.online && x.cwd ? iconBtn("termPlus", t("session.shell"), 'data-act="shell"') : "",
       x?.online && x.term ? iconBtn("terminal", t("session.terminal"), 'data-act="term"') : "",
@@ -64,6 +69,8 @@ export function render(el, ctx, p) {
     on("shell", openShell);
     // The session's folder there (its home when the folder is not known).
     on("files", () => ctx.go("files", { node: p.node, path: x.cwd || "~" }));
+    // The pictures pasted into the session and the ones it looked at (screens/pictures.js).
+    on("pictures", () => ctx.go("pictures", { node: p.node, agent: p.agent, id: p.id, title: x.title }));
     on("stop", stop);
     on("resume", resume);
     conn.innerHTML = connNote(store);

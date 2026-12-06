@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { findImagePaths, findFolders, imageCandidates, isImagePath } = require('../src/shared/term-links');
+const { findImagePaths, findFolders, imageCandidates, isImagePath, TERM_IMAGE_ABSENT } = require('../src/shared/term-links');
 
 const paths = text => findImagePaths(text).map(x => x.path);
 const cut = text => findImagePaths(text).map(x => text.slice(x.start, x.end));
@@ -114,7 +114,7 @@ async function click({ answers, during = () => {}, own }) {
   const seen = { asked: [], shown: [], failed: [], said: [] };
   const state = { files: false, dialog: false, width: 800 };
   const ctx = vm.createContext({
-    isImagePath, imageCandidates, state,
+    isImagePath, imageCandidates, TERM_IMAGE_ABSENT, state,
     termViews: new Map([['t1', { host: { isConnected: true, get offsetWidth() { return state.width; } } }]]),
     getTerminal: id => (id === 't1' ? { node: 'n1', cwd: 'D:\\Work\\shop-ui' } : null),
     nodeNameOf: () => 'BOX', t: (key, vars) => `${key} ${vars?.name || ''}`.trim(),
@@ -122,7 +122,7 @@ async function click({ answers, during = () => {}, own }) {
     window: { files: { call: async (node, method, { path: p }) => { seen.asked.push(p); await during(seen.asked.length, state, ctx); return answers[p] || { error: 'fileMissing' }; } } },
     previewFile: e => seen.shown.push(e), filesFailed: (pane, r) => seen.failed.push(r.error), toast: text => seen.said.push(text)
   });
-  vm.runInContext(part('const IMAGE_ABSENT', '// The line the buffer') + part('const isTermImageAway', 'function createTermView'), ctx);
+  vm.runInContext(part('let termImageAsk', 'function watchImagePaths') + part('const isTermImageAway', 'function createTermView'), ctx);
   await vm.runInContext(`openTermImage('t1', 'login-attempts.jpg', ${JSON.stringify(near)}${own === undefined ? '' : `, ${JSON.stringify(own)}`})`, ctx);
   return seen;
 }
@@ -145,5 +145,25 @@ async function click({ answers, during = () => {}, own }) {
     seen = await click({ answers: { [second]: file }, during: (n, s, ctx) => { if (n === 2) away(s, ctx); } });
     assert.deepEqual([seen.asked.length, seen.shown, seen.failed, seen.said], [2, [], [], []], `${what}: the answer opens nothing and says nothing`);
   }
+  // The link itself (workspace-ui.js watchImagePaths, as shipped) on a real terminal's buffer. The page loads
+  // term-links.js as a script before workspace-ui.js, and the rows are read by what that script defines: the same
+  // here, in one context.
+  globalThis.self = globalThis; // xterm's bundle asks for the page's global
+  const { Terminal } = require('@xterm/xterm');
+  const term = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+  await new Promise(done => term.write('see D:\\Work\\app\\shots\\after.png now', done));
+  const opened = [];
+  const pageCtx = vm.createContext({ openTermImage: (...args) => opened.push(args) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/shared/term-links.js'), 'utf8'), pageCtx);
+  vm.runInContext(part('let termImageAsk', 'const isTermImageAway'), pageCtx);
+  let provider = null;
+  vm.runInContext('watchImagePaths', pageCtx)({ registerLinkProvider: p => { provider = p; }, buffer: term.buffer, hasSelection: () => false }, 't1');
+  for (const row of [1, 2]) {
+    const links = await new Promise(done => provider.provideLinks(row, done));
+    // Told apart by their text: what the page's context made is no object of this one's.
+    assert.equal(JSON.stringify(links.map(l => [l.text, l.range.start, l.range.end])), JSON.stringify([['D:\\Work\\app\\shots\\after.png', { x: 5, y: 1 }, { x: 11, y: 2 }]]), `a path wrapped over two rows is one link, from row ${row}`);
+    links[0].activate({ button: 0 });
+  }
+  assert.deepEqual(opened.map(a => [a[0], a[1]]), [['t1', 'D:\\Work\\app\\shots\\after.png'], ['t1', 'D:\\Work\\app\\shots\\after.png']], 'a click asks for that path');
   console.log('Terminal picture paths: finding them, the folders around and the paths asked about passed');
 })().catch(e => { console.error(e); process.exit(1); });
