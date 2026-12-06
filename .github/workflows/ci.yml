@@ -66,6 +66,7 @@ jobs:
       - run: npm run test:web-link
       - run: npm run test:phone-invites
       - run: npm run test:mobile-provider
+      - run: npm run test:mobile-invite
       - run: npm run test:mobile-forward
       - run: npm run test:mobile-i18n
       - run: npm run test:mobile-text

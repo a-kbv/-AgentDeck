@@ -1,7 +1,8 @@
 // The computers (and relays): which are online, how they are reached or why not; a computer's row opens its own
 // screen (node.js: its projects, sessions and terminals, and Forget); a relay's row has the way to the computers
 // behind it and Forget. In the header: scan a code, add by hand, ask everything again. Under the list this phone:
-// its name, where its key is kept, the app's version; then the connection check and Unpair.
+// its name, where its key is kept, the app's version, and "Add another device" (invite.js: a code made here for a
+// tablet to scan); then the connection check and Unpair.
 import { t, tn, ago, errorText } from "../i18n.js";
 import { esc } from "../util.js";
 import { icon, iconBtn } from "../icons.js";
@@ -65,7 +66,10 @@ export function render(el, ctx) {
           <div class="row-sub">${esc(t("pair.nameHint"))}</div>
           <div class="row-sub${ctx.secure() ? "" : " bad"}">${esc(t(ctx.secure() ? "computers.secure" : "computers.insecure"))}</div>
           <div class="row-sub">${esc(t("computers.version", { version: ctx.version }))}</div></div>
-        <div class="row-tools">${iconBtn("pencil", t("computers.rename"), 'data-act="rename"')}</div></div></div>
+        <div class="row-tools">${iconBtn("pencil", t("computers.rename"), 'data-act="rename"')}</div></div>
+        ${nodes.length ? `<button class="node-row node-open" data-act="invite"><span class="node-ic">${icon("scan")}</span>
+          <span class="row-main"><span class="row-title"><span class="name">${esc(t("invite.open"))}</span></span>
+          <span class="row-sub">${esc(t("invite.openHint"))}</span></span><span class="end-ic go">${icon("right")}</span></button>` : ""}</div>
       <div class="foot-actions">
         <button class="btn sm ghost" data-act="diag">${icon("pulse")}<span>${esc(t("computers.diag"))}</span></button>
         <button class="btn sm ghost danger" data-act="unpair">${icon("power")}<span>${esc(t("computers.unpair"))}</span></button>
@@ -84,6 +88,7 @@ export function render(el, ctx) {
     } else if (b.dataset.behind) ctx.go("routes", { hub: b.dataset.behind });
     else if (b.dataset.act === "scan") ctx.go("scan");
     else if (b.dataset.act === "add") ctx.go("pair", { add: true });
+    else if (b.dataset.act === "invite") ctx.go("invite");
     else if (b.dataset.act === "refresh") {
       // What is not linked is dialled now, and every computer that is linked is asked for its lists again.
       store.wake();

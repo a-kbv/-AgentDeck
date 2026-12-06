@@ -42,6 +42,8 @@
     "test:phone-invites": "node scripts/test-phone-invites.js",
     "test:web-hardening": "node scripts/test-web-hardening.js",
     "test:mobile-provider": "node scripts/test-mobile-provider.js",
+    "test:mobile-invite": "node scripts/test-mobile-invite.js",
+    "test:mobile-invite-live": "node scripts/test-mobile-invite-live.js",
     "test:mobile-forward": "node scripts/test-mobile-forward.js",
     "test:mobile-i18n": "node scripts/test-mobile-i18n.js",
     "test:mobile-text": "node scripts/test-mobile-text.js",

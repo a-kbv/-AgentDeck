@@ -2,7 +2,8 @@
 // peers.revoke, web-client.js): a relay R (relay only), desktops A and B, a resource host H (paired with R only), all
 // on loopback, and "phones" played by web-client.js over `ws`. What this pins:
 //   * A gets one-time invites from itself, from the relay and from B; a host gets one from the relay (relay-only:
-//     any paired computer); a phone, a host asking a desktop, and an unpaired connection get none;
+//     any paired computer or phone); a paired phone gets one from a computer it controls; a host asking a desktop
+//     and an unpaired connection get none;
 //   * encode/decode round trip, and malformed payloads are refused;
 //   * pairAll pairs a phone with the relay and every computer from one payload; the nodes' own codes stay;
 //   * an invite works once, expires, cannot pair a computer (nor be used over TLS);
@@ -166,8 +167,9 @@ async function stranger(port) {
     assert.deepEqual([a.self().code, b.self().code, r.self().code], [codeA, codeB, codeR], "the nodes' own codes stay");
     const again = await pairCode.pairAll(phone, text);
     assert.ok(again.every(x => x.ok && x.already), "what is paired already is skipped");
-    await assert.rejects(phone.call(selfA.id, "pair.invite"), e => e.code === "notAllowed", "a phone gets no invites");
-    await assert.rejects(phone.call(selfR.id, "pair.invite"), e => e.code === "notAllowed", "not from the relay either");
+    // A paired phone adds another device of its owner's (mobile/src/invite.js): it may ask as a desktop may.
+    isInvite(await phone.call(selfA.id, "pair.invite"), a);
+    isInvite(await phone.call(selfR.id, "pair.invite"), r);
 
     // ---------- an invite works once ----------
     const phone2 = phoneOf("Second");

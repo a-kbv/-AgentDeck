@@ -538,17 +538,18 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
     const { code, expires } = invites.mint();
     return { id: identity.id, key: Buffer.from(identity.noise.publicKey).toString("hex"), name: identity.settings.name, kind, code, expires };
   }
-  // What a paired computer may ask of this node about its peers. pair.invite {} -> invite(): for a peer that may
-  // control this node (a desktop), and on a relay-only node for any paired computer (the relay runs nothing a phone
-  // could reach; it only routes). peers.revoke { id } -> { removed }: forgets a phone, for a peer that may control this
-  // node, and only a phone - a computer is forgotten by hand where it is paired. Never for a phone: a lost one must
-  // not let others in, nor shut its owner's other phones out.
+  // What a paired peer may ask of this node about its peers. pair.invite {} -> invite(): for a peer that may control
+  // this node - a desktop, or a phone, which adds another of its owner's devices (a tablet) from its own screen: it
+  // runs terminals here already, so it could read a code off this computer anyway - and on a relay-only node for any
+  // paired computer or phone (the relay runs nothing a phone could reach; it only routes). peers.revoke { id } ->
+  // { removed }: forgets a phone, for a computer that may control this node, and only a phone - a computer is
+  // forgotten by hand where it is paired. Never for a phone: a lost one must not shut its owner's other phones out.
   function manage(from, method, params) {
     const p = peers.get(from);
     const computer = Boolean(p) && p.kind !== "mobile";
     if (method === "pair.invite") {
-      if (!computer || !(p.control === true || relayOnly)) throw new HostError("notAllowed", "Only a computer that may control this one can ask it for a pairing code.");
-      log(`a pairing invite for a phone, asked by ${p.name || from.slice(0, 8)}`);
+      if (!p || !(p.control === true || relayOnly)) throw new HostError("notAllowed", "Only a computer or a phone that may control this one can ask it for a pairing code.");
+      log(`a pairing invite for a phone, asked by ${p.kind === "mobile" ? "the phone " : ""}${p.name || from.slice(0, 8)}`);
       return invite();
     }
     if (!computer || p.control !== true) throw new HostError("notAllowed", "Only a computer that may control this one can make it forget a phone.");

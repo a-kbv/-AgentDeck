@@ -21,6 +21,7 @@ import * as pairScreen from "./screens/pair.js";
 import * as pairingScreen from "./screens/pairing.js";
 import * as routesScreen from "./screens/routes.js";
 import * as scanScreen from "./screens/scan.js";
+import * as inviteScreen from "./screens/invite.js";
 import * as diagScreen from "./screens/diag.js";
 import * as inboxScreen from "./screens/inbox.js";
 import * as sessionScreen from "./screens/session.js";
@@ -30,7 +31,7 @@ import * as computersScreen from "./screens/computers.js";
 import * as nodeScreen from "./screens/node.js";
 import * as filesScreen from "./screens/files.js";
 
-const SCREENS = { pair: pairScreen, pairing: pairingScreen, routes: routesScreen, scan: scanScreen, diag: diagScreen, inbox: inboxScreen, session: sessionScreen, terminal: terminalScreen, files: filesScreen, new: newScreen, computers: computersScreen, node: nodeScreen };
+const SCREENS = { pair: pairScreen, pairing: pairingScreen, routes: routesScreen, scan: scanScreen, invite: inviteScreen, diag: diagScreen, inbox: inboxScreen, session: sessionScreen, terminal: terminalScreen, files: filesScreen, new: newScreen, computers: computersScreen, node: nodeScreen };
 const TABS = ["inbox", "new", "computers"];
 const META_KEY = "agentdeck.nodes"; // provider-relay.js meta: which nodes are relays, when each was last seen (not secret)
 
@@ -459,6 +460,9 @@ async function phoneName() {
 }
 
 const ctx = { store: null, forwards: null, go, back, toast, fail, confirm: confirmSheet, prompt: promptSheet, menu: menuSheet, hold, unpair, relay, rename, phoneName, secure: () => keystore.secure, version: pkg.version };
+// Before something only the phone's owner may do (a pairing code for another device): the app's lock, where one is
+// set, is asked for again. -> may it go on.
+ctx.owner = async () => (await lock.confirm?.()) ?? true;
 
 // ---------- the lifecycle ----------
 // The links do not survive the background reliably (and not at all on iOS): back in the foreground, or when the

@@ -56,6 +56,8 @@ SOFTWARE.
 
 The QR code of Settings → Computers → Phones → "Add phone" (`src/voice/ui/settings-nodes.js`) is made by
 qrcode-generator, loaded from `node_modules/qrcode-generator/dist/qrcode.js` and run unchanged, on the computer itself.
+The phone app draws the code of "Add another device" (`mobile/src/screens/invite.js`) with the same package, bundled
+into the app unchanged.
 
 | Used for | Upstream | Copyright | Licence | Source |
 | --- | --- | --- | --- | --- |

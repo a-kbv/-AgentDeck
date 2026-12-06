@@ -619,6 +619,13 @@ button.node-row:active { background: var(--card-hover); border-color: var(--line
 .node-row .tag { flex: none; height: 18px; padding: 0 7px; font-size: 11px; color: var(--wait); background: var(--wait-bg); }
 .end-ic.go { width: 32px; color: var(--faint); }
 .computers .foot-actions { justify-content: space-between; }
+/* "Add another device": rows that are ticked, and the code - always dark on white, with room around it, as wide as
+   the screen allows (a scanner reads neither an inverted code nor a small one). */
+.node-row.pick { padding-right: 12px; }
+.node-row.pick input { flex: none; width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); box-shadow: none; }
+.invite-qr { margin: 6px auto 10px; padding: 6px; width: min(100%, 440px, calc(var(--vvh, 100vh) - 300px)); min-width: 220px; background: #fff; border-radius: var(--r-md); }
+.invite-qr svg { display: block; width: 100%; height: auto; }
+.invite .hint b { color: var(--text); font-variant-numeric: tabular-nums; }
 /* A computer's projects: a heading that folds its sessions open and shut, its tools at the end. */
 .proj-block { border-radius: var(--r-md); }
 .proj-head { display: flex; align-items: center; }
@@ -812,6 +819,6 @@ button.menu-item:active { background: var(--panel-2); }
 .ios.vv-low .status-line .reason { -webkit-line-clamp: 1; }
 .ios.vv-low .dock .keystrip { display: none; }
 @media (min-width: 720px) {
-  .inbox, .computers, .new, .diag, .routes, .pairing, .session .msgs { max-width: 760px; margin: 0 auto; width: 100%; }
+  .inbox, .computers, .new, .diag, .routes, .pairing, .invite, .session .msgs { max-width: 760px; margin: 0 auto; width: 100%; }
   .searchbar { width: calc(100% - 24px); max-width: 736px; margin: 0 auto 4px; }
 }
