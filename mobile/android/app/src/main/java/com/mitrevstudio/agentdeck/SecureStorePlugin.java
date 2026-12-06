@@ -1,6 +1,10 @@
 package com.mitrevstudio.agentdeck;
 
+import android.annotation.TargetApi;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
@@ -18,6 +22,8 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -31,8 +37,15 @@ import javax.crypto.spec.GCMParameterSpec;
  *
  * get({ key }) -> { value: string | null }, set({ key, value }), remove({ key }), device() -> { model, manufacturer }.
  *
- * The app lock (fingerprint / face) is not here yet: the seam is the key's spec below
- * (setUserAuthenticationRequired + a BiometricPrompt around get), and keystore.js's lock object.
+ * And the device's fingerprint / face for the app's lock (docs/MOBILE.md 17; the lock itself, with its PIN, is the
+ * page's: mobile/src/lock.js):
+ * biometry() -> { available, kind: "", reason: "" | "needsAndroid10" | "notEnrolled" | "none" }
+ * authenticate({ title, reason, cancel }) -> {} once the owner is recognised; refused with "cancelled" (the user chose
+ *   the PIN, or the prompt was taken away), "lockedOut" (too many tries: the system refuses for a while),
+ *   "unavailable" or "failed".
+ * The system's own prompt (android.hardware.biometrics, Android 10+; no library): any biometric the device calls one,
+ * a weak one too - the lock is there against whoever holds the unlocked device, and the PIN is always the other way.
+ * The store's key does not depend on it: the lock is a gate in front of the app, not a second key.
  */
 @CapacitorPlugin(name = "SecureStore")
 public class SecureStorePlugin extends Plugin {
@@ -121,6 +134,81 @@ public class SecureStorePlugin extends Plugin {
         File file = new File(dir(), name);
         if (file.exists() && !file.delete()) { call.reject("could not remove", "storeFailed"); return; }
         call.resolve();
+    }
+
+    // "" when the device can recognise its owner now, else why not.
+    private String biometryReason() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "needsAndroid10";
+        return biometryState();
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private String biometryState() {
+        BiometricManager manager = getContext().getSystemService(BiometricManager.class);
+        if (manager == null) return "none";
+        int state = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                : manager.canAuthenticate();
+        if (state == BiometricManager.BIOMETRIC_SUCCESS) return "";
+        return state == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ? "notEnrolled" : "none";
+    }
+
+    @PluginMethod
+    public void biometry(PluginCall call) {
+        String reason;
+        try { reason = biometryReason(); } catch (Exception e) { reason = "none"; }
+        JSObject ret = new JSObject();
+        ret.put("available", reason.isEmpty());
+        ret.put("kind", ""); // Android does not say whether it is a finger or a face
+        ret.put("reason", reason);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void authenticate(PluginCall call) {
+        String reason;
+        try { reason = biometryReason(); } catch (Exception e) { reason = "none"; }
+        if (!reason.isEmpty()) { call.reject("no fingerprint or face to ask for", "unavailable"); return; }
+        getActivity().runOnUiThread(() -> {
+            try {
+                prompt(call);
+            } catch (Exception e) {
+                call.reject("could not ask: " + e.getMessage(), "failed");
+            }
+        });
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private void prompt(PluginCall call) {
+        String title = call.getString("title", "AgentDeck");
+        String text = call.getString("reason", "");
+        String cancel = call.getString("cancel", "Cancel");
+        Executor main = getContext().getMainExecutor();
+        // Answered once: the button under the prompt and the prompt's own end may both come.
+        AtomicBoolean answered = new AtomicBoolean(false);
+        BiometricPrompt.Builder builder = new BiometricPrompt.Builder(getContext())
+                .setTitle(title == null || title.isEmpty() ? "AgentDeck" : title)
+                .setNegativeButton(cancel == null || cancel.isEmpty() ? "Cancel" : cancel, main, (dialog, which) -> {
+                    if (answered.compareAndSet(false, true)) call.reject("cancelled", "cancelled");
+                });
+        if (text != null && !text.isEmpty()) builder.setDescription(text);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+        builder.build().authenticate(new CancellationSignal(), main, new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                if (answered.compareAndSet(false, true)) call.resolve();
+            }
+
+            @Override
+            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                if (!answered.compareAndSet(false, true)) return;
+                String code = errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT || errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT ? "lockedOut"
+                        : errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED || errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED ? "cancelled"
+                        : "failed";
+                call.reject(String.valueOf(errString), code);
+            }
+            // onAuthenticationFailed (a finger that is not the owner's): the prompt stays up and says so itself.
+        });
     }
 
     // What the app calls itself towards the computers until the user names it: the device's model.

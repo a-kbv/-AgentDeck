@@ -1,5 +1,6 @@
 import Capacitor
 import Foundation
+import LocalAuthentication
 import Security
 import UIKit
 
@@ -14,8 +15,13 @@ import UIKit
 /// (which does go with the app, and is kept out of backups) tells a fresh install, and what an earlier install left
 /// is removed before anything is read - a deleted app is an unpaired phone, as on Android.
 ///
-/// The app lock (Face ID / Touch ID) is not here yet: the seam is the item's access control
-/// (SecAccessControlCreateWithFlags with .userPresence) and keystore.js's lock object.
+/// And Face ID / Touch ID for the app's lock (docs/MOBILE.md 17; the lock itself, with its PIN, is the page's:
+/// mobile/src/lock.js), as on Android:
+/// biometry() -> { available, kind: "face" | "fingerprint" | "", reason: "" | "notEnrolled" | "none" }
+/// authenticate({ reason, cancel }) -> {} once the owner is recognised; refused with "cancelled" (the user chose the
+///   PIN or put the sheet away), "lockedOut", "unavailable" or "failed".
+/// Biometrics only (no fall back to the iPhone's passcode: the app's PIN is the other way, and a child handed the
+/// device may know its passcode). The Keychain items do not depend on it: the lock is a gate, not a second key.
 @objc(SecureStorePlugin)
 public class SecureStorePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "SecureStorePlugin"
@@ -24,7 +30,9 @@ public class SecureStorePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "get", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "set", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "device", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "device", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "biometry", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise)
     ]
 
     private static let service = "agentdeck.securestore.v1"
@@ -108,6 +116,38 @@ public class SecureStorePlugin: CAPPlugin, CAPBridgedPlugin {
     // name the user gave the phone nor a readable model).
     @objc func device(_ call: CAPPluginCall) {
         call.resolve(["model": UIDevice.current.model, "manufacturer": ""])
+    }
+
+    @objc func biometry(_ call: CAPPluginCall) {
+        let context = LAContext()
+        var error: NSError?
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        // biometryType is known once the policy was looked at.
+        let kind = context.biometryType == .faceID ? "face" : context.biometryType == .touchID ? "fingerprint" : ""
+        let reason = available ? "" : error?.code == LAError.Code.biometryNotEnrolled.rawValue ? "notEnrolled" : "none"
+        call.resolve(["available": available, "kind": available ? kind : "", "reason": reason])
+    }
+
+    @objc func authenticate(_ call: CAPPluginCall) {
+        let context = LAContext()
+        context.localizedFallbackTitle = "" // no "Enter Passcode": the app's own PIN pad is under the sheet
+        if let cancel = call.getString("cancel"), !cancel.isEmpty { context.localizedCancelTitle = cancel }
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            call.reject("no Face ID or Touch ID to ask for", "unavailable")
+            return
+        }
+        let text = call.getString("reason") ?? ""
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: text.isEmpty ? "AgentDeck" : text) { passed, failure in
+            if passed {
+                call.resolve()
+                return
+            }
+            let code = (failure as NSError?)?.code
+            let cancelled = [LAError.Code.userCancel, .systemCancel, .appCancel, .userFallback].map { $0.rawValue }
+            let name = code == LAError.Code.biometryLockout.rawValue ? "lockedOut" : cancelled.contains(code ?? 0) ? "cancelled" : "failed"
+            call.reject(failure?.localizedDescription ?? "not recognised", name)
+        }
     }
 
     private static func text(_ status: OSStatus) -> String {

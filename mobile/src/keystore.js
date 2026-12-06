@@ -1,4 +1,5 @@
-// Where the phone keeps its identity and what it is paired with (docs/MOBILE.md 3.4, 5), and the seam of the app lock.
+// Where the phone keeps its identity, what it is paired with (docs/MOBILE.md 3.4, 5) and the app lock's record, and
+// the device's fingerprint / face prompt for that lock (docs/MOBILE.md 17).
 //
 // On the phone: the app's own SecureStore plugin, the same four calls on both systems; nothing leaves the device.
 // Android (android/.../SecureStorePlugin.java): an AES-GCM key in the Android Keystore wraps one file per entry in the
@@ -12,6 +13,7 @@
 //   identity: { publicKey, privateKey } as hex - the phone's X25519 key for Noise, made once (noise.generateKeypair)
 //   peers:    what web-client.js hands onPeersChanged: [{ id, key, name, kind, address, port, pairedAt }]
 //   name:     what the phone calls itself towards the computers (the device model until the user names it)
+//   lock:     the app lock's record (lock.js): the PIN's salted hash, its settings, the wrong tries - never the PIN
 import { Capacitor, registerPlugin } from "@capacitor/core";
 
 const SecureStore = registerPlugin("SecureStore");
@@ -56,7 +58,11 @@ export const keystore = {
   async getName() { return read("name"); },
   async setName(name) { await write("name", name); },
 
-  // Everything gone (this phone unpaired): a new identity is made next time.
+  async getLock() { return read("lock"); },
+  async setLock(record) { await write("lock", record); },
+
+  // Everything gone (this phone unpaired): a new identity is made next time. The lock stays: it is the app's, not
+  // the pairing's.
   async clear() { for (const n of ["identity", "peers"]) await write(n, null); }
 };
 
@@ -71,10 +77,25 @@ export async function deviceModel() {
   } catch { return ""; }
 }
 
-// The lock in front of the app (fingerprint / face): not built yet, always open. The seam: unlock() runs before the
-// identity is read (main.js boot); the real one would make the Keystore key (the Keychain items) require user
-// authentication.
+// The device's fingerprint / face, through the SecureStore plugin (biometry, authenticate): what lock.js takes as its
+// `biometric`. null in a browser. texts(): { title, reason, cancel } for the system's prompt, in the user's language.
+// A native part from before the lock has neither call: available() then fails and lock.js reads it as "none".
+export function nativeBiometric(texts) {
+  if (!native()) return null;
+  return {
+    async available() {
+      const r = await SecureStore.biometry();
+      return { available: r?.available === true, kind: ["face", "fingerprint"].includes(r?.kind) ? r.kind : "", reason: String(r?.reason || "") };
+    },
+    async authenticate() {
+      await SecureStore.authenticate(texts());
+      return true;
+    }
+  };
+}
+
+// What a screen asks before something only the phone's owner may do: main.js puts the lock's own question here
+// (lock-ui.js confirm). Without a lock set it is always yes.
 export const lock = {
-  async available() { return false; },
-  async unlock() { return true; }
+  async confirm() { return true; }
 };

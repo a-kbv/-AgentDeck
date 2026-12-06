@@ -1,0 +1,161 @@
+// The phone app's lock (mobile/src/lock.js, docs/MOBILE.md 17): the PIN, the fingerprint / face, and when the app
+// locks - in Node, with a made-up clock, storage and biometric plugin. What this pins:
+//   * no lock: nothing is locked, any PIN passes; a PIN is 4 to 8 digits; what is kept holds no PIN;
+//   * a restart with a lock set starts locked; the right PIN opens it, a wrong one does not;
+//   * five wrong PINs, then waits that grow (30 s, 1 min, 5 min, 15 min, 1 h); during a wait even the right PIN is
+//     not taken; the count and the wait survive a restart; the right PIN afterwards clears them;
+//   * "at once" is how a new lock is set: any absence locks; with a time chosen, only an absence that long;
+//   * the device's own prompt (Face ID makes the app "leave") does not lock the app again, and does not count as
+//     an absence;
+//   * the fingerprint / face: turned on only after it worked once, never without the plugin; unlocks only while on;
+//   * settings are refused while locked; a damaged record is no lock; wipe removes it.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+(async () => {
+  const { createLock, waitAfter, validPin, GRACES, FREE_TRIES } = await import(pathToFileURL(path.join(__dirname, "../mobile/src/lock.js")).href);
+  let clock = 1_800_000_000_000, kept = null, writes = 0;
+  let bio = { available: true, kind: "fingerprint", reason: "" }, bioAnswer = true, bioAsked = 0, during = null;
+  const plugin = { available: async () => bio, authenticate: async () => { bioAsked++; during?.(); return bioAnswer; } };
+  // iterations: 2 - the test is not about how slow the hash is.
+  const make = (biometric = plugin) => createLock({ read: async () => kept && JSON.parse(kept), write: async v => { writes++; kept = v && JSON.stringify(v); }, biometric, now: () => clock, iterations: 2 });
+  const code = c => e => e.code === c;
+
+  // ---------- no lock ----------
+  let lock = make();
+  assert.deepEqual(await lock.load(), { set: false, locked: false, len: 0, bio: false, after: 0, waitMs: 0, left: 0 });
+  assert.deepEqual(await lock.tryPin("0000"), { ok: true });
+  lock.away(); clock += 3600000;
+  assert.equal(lock.back(), false, "nothing to lock with");
+  assert.equal(lock.lockNow(), false);
+  await assert.rejects(lock.remove(), code("noLock"));
+  await assert.rejects(lock.setAfter(0), code("noLock"));
+  for (const bad of ["", "123", "123456789", "12a4", " 1234", 1234, null]) {
+    assert.equal(validPin(bad), false);
+    await assert.rejects(lock.setPin(bad), code("badPin"));
+  }
+  assert.equal(kept, null);
+
+  // ---------- a PIN ----------
+  await lock.setPin("4821");
+  assert.deepEqual(lock.state(), { set: true, locked: false, len: 4, bio: false, after: 0, waitMs: 0, left: FREE_TRIES }, "set, and the app stays open; it locks at once unless told otherwise");
+  assert.ok(!kept.includes("4821"), "the PIN itself is not kept");
+  const first = JSON.parse(kept);
+  assert.deepEqual(Object.keys(first).sort(), ["after", "bio", "fails", "hash", "iter", "len", "salt", "until", "v"]);
+  await lock.setPin("4821");
+  assert.notEqual(JSON.parse(kept).hash, first.hash, "a new salt every time");
+
+  // ---------- a restart ----------
+  lock = make();
+  assert.equal((await lock.load()).locked, true, "locked at start");
+  await assert.rejects(lock.setPin("1111"), code("locked"));
+  await assert.rejects(lock.remove(), code("locked"));
+  await assert.rejects(lock.setAfter(0), code("locked"));
+  await assert.rejects(lock.setBio(true), code("locked"));
+  assert.deepEqual(await lock.tryPin("4822"), { ok: false, waitMs: 0, left: 4 });
+  assert.equal(lock.state().locked, true);
+  assert.deepEqual(await lock.tryPin("48210"), { ok: false, waitMs: 0, left: 3 }, "a longer PIN that starts right is wrong");
+  assert.deepEqual(await lock.tryPin("4821"), { ok: true });
+  assert.deepEqual([lock.state().locked, lock.state().left, JSON.parse(kept).fails], [false, FREE_TRIES, 0], "open, and the count is cleared");
+
+  // ---------- wrong PINs ----------
+  assert.deepEqual([0, 4, 5, 6, 7, 8, 9, 40].map(waitAfter), [0, 0, 30000, 60000, 300000, 900000, 3600000, 3600000]);
+  lock.lockNow();
+  for (let i = 1; i < FREE_TRIES; i++) assert.deepEqual(await lock.tryPin("0000"), { ok: false, waitMs: 0, left: FREE_TRIES - i });
+  assert.deepEqual(await lock.tryPin("0000"), { ok: false, waitMs: 30000, left: 0 }, "the fifth costs a wait");
+  const before = writes;
+  assert.deepEqual(await lock.tryPin("4821"), { ok: false, waitMs: 30000, left: 0 }, "the right PIN is not taken during the wait");
+  assert.equal(writes, before, "and nothing was compared or counted");
+  clock += 29000;
+  assert.equal(lock.state().waitMs, 1000);
+  // Restarting the app gives no new tries.
+  lock = make();
+  assert.deepEqual([(await lock.load()).locked, lock.state().waitMs, lock.state().left], [true, 1000, 0]);
+  clock += 1000;
+  assert.deepEqual(await lock.tryPin("0000"), { ok: false, waitMs: 60000, left: 0 }, "the sixth: a minute");
+  clock += 60000;
+  assert.deepEqual(await lock.tryPin("0000"), { ok: false, waitMs: 300000, left: 0 });
+  clock += 300000;
+  assert.deepEqual(await lock.tryPin("4821"), { ok: true }, "after the wait the right PIN opens it");
+  assert.deepEqual([JSON.parse(kept).fails, JSON.parse(kept).until], [0, 0]);
+
+  // ---------- away and back ----------
+  lock.away();
+  assert.equal(lock.back(), true, "as set: any absence locks");
+  await lock.tryPin("4821");
+  await lock.setAfter(GRACES[1]);
+  lock.away(); clock += 59000;
+  assert.equal(lock.back(), false, "back within the minute: open");
+  lock.away(); clock += 30000; lock.away(); clock += 30000;
+  assert.equal(lock.back(), true, "a minute away (the second 'away' does not start it again): locked");
+  assert.equal(lock.back(), true, "and stays so");
+  await lock.tryPin("4821");
+  assert.equal(lock.back(), false, "back without having left is nothing");
+  await lock.setAfter(0);
+  lock.away();
+  assert.equal(lock.back(), true, "at once");
+  await lock.tryPin("4821");
+  await assert.rejects(lock.setAfter(1234), code("invalidData"));
+  await lock.setAfter(GRACES[3]);
+  lock.away(); clock += 899000;
+  assert.equal(lock.back(), false);
+  assert.equal(JSON.parse(kept).after, 900000);
+
+  // ---------- the fingerprint / face ----------
+  assert.deepEqual(await lock.biometry(), { available: true, kind: "fingerprint", reason: "" });
+  assert.equal(await lock.tryBiometric(), false, "not turned on: not even asked");
+  assert.equal(bioAsked, 0);
+  bioAnswer = false;
+  assert.equal(await lock.setBio(true), false, "it did not pass: stays off");
+  assert.equal(lock.state().bio, false);
+  bioAnswer = true;
+  assert.equal(await lock.setBio(true), true);
+  assert.deepEqual([lock.state().bio, bioAsked], [true, 2]);
+  // The device's prompt takes the app "away" (Face ID): with "at once" that must not lock it again, nor after it.
+  await lock.setAfter(0);
+  lock.lockNow();
+  during = () => { lock.away(); clock += 4000; assert.equal(lock.back(), true, "still locked while the prompt is up"); };
+  assert.equal(await lock.tryBiometric(), true);
+  during = null;
+  assert.equal(lock.state().locked, false);
+  assert.equal(lock.back(), false, "the prompt was no absence");
+  lock.lockNow();
+  bioAnswer = false;
+  assert.equal(await lock.tryBiometric(), false, "a finger that is not the owner's");
+  assert.equal(lock.state().locked, true);
+  assert.deepEqual(await lock.tryPin("4821"), { ok: true }, "the PIN always works");
+  // A prompt that throws (cancelled, locked out) is a no.
+  const throwing = make({ available: async () => bio, authenticate: async () => { throw new Error("cancelled"); } });
+  await throwing.load();
+  assert.equal(await throwing.tryBiometric(), false);
+  assert.equal(throwing.back(), true, "and leaves nothing behind that would stop the lock");
+  // Nothing enrolled / no plugin: it cannot be turned on, and a record that says "on" unlocks nothing.
+  bio = { available: false, kind: "", reason: "notEnrolled" };
+  await lock.setBio(false);
+  await assert.rejects(lock.setBio(true), code("noBiometric"));
+  assert.equal((await lock.biometry()).reason, "notEnrolled");
+  const bare = make(null);
+  kept = JSON.stringify({ ...JSON.parse(kept), bio: true });
+  await bare.load();
+  assert.deepEqual(await bare.biometry(), { available: false, kind: "", reason: "none" });
+  assert.equal(await bare.tryBiometric(), false);
+  assert.equal(bare.state().locked, true);
+
+  // ---------- a new PIN keeps the settings; a damaged record; wipe ----------
+  await bare.tryPin("4821");
+  await bare.setPin("135790");
+  assert.deepEqual([bare.state().len, bare.state().after, bare.state().bio], [6, 0, true]);
+  lock = make();
+  await lock.load();
+  assert.deepEqual([(await lock.tryPin("4821")).ok, (await lock.tryPin("135790")).ok], [false, true]);
+  for (const damaged of ["{\"v\":2}", JSON.stringify({ ...JSON.parse(kept), hash: "zz" }), JSON.stringify({ ...JSON.parse(kept), len: 99 }), "[]", "7"]) {
+    kept = damaged;
+    assert.equal((await make().load()).set, false, `no lock: ${damaged.slice(0, 20)}`);
+  }
+  await lock.wipe();
+  assert.equal(kept, null);
+  assert.deepEqual([lock.state().set, lock.state().locked], [false, false]);
+
+  console.log("mobile lock: PIN (4-8 digits, salted, not kept), locked at start, five tries then growing waits that survive a restart, locking after the chosen absence, the device's prompt is no absence, fingerprint / face only once it worked, settings refused while locked, damaged record, wipe - passed");
+})().then(() => process.exit(0), e => { console.error(e); process.exit(1); });

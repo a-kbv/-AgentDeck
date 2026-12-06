@@ -166,10 +166,14 @@ const VIEW = `JSON.stringify({ active: document.activeElement?.className || docu
       out.removed = (await S.get({ key: "ci-gone" })).value;
       try { await S.get({ key: "../bad key" }); out.bad = "taken"; } catch (e) { out.bad = e.code; }
       out.device = await S.device();
+      out.biometry = await S.biometry();
+      try { await S.authenticate({ reason: "ci" }); out.auth = "passed"; } catch (e) { out.auth = e.code; }
       try { await Capacitor.Plugins.Phone.buzz({}); await Capacitor.Plugins.Phone.copy({ text: "from the app" }); out.paste = (await Capacitor.Plugins.Phone.paste()).text; } catch (e) { out.phone = String(e); }
       return JSON.stringify(out);`);
     note("keychain", store);
     check("the Keychain store keeps, misses, removes and refuses as the Android one", () => assert.deepEqual([store.read, store.missing, store.removed, store.bad], ["kept ✓", null, null, "invalidData"]));
+    // The app's lock (docs/MOBILE.md 17): a simulator has no Face ID enrolled - the plugin says so and asks nobody.
+    check("the lock's Face ID calls answer, and refuse where nothing is enrolled", () => { assert.equal(store.biometry.available, false); assert.ok(["notEnrolled", "none"].includes(store.biometry.reason), store.biometry.reason); assert.equal(store.auth, "unavailable"); });
     check("the phone names itself and the pasteboard works", () => { assert.equal(store.device.model, "iPhone"); assert.equal(store.paste, "from the app"); });
 
     // ---------- the Forward plugin (docs/PORT-FORWARDING.md 4.1) ----------

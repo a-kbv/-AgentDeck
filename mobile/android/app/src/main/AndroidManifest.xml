@@ -61,4 +61,6 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- navigator.vibrate when a session starts waiting for the user while the app is open. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The app's lock (docs/MOBILE.md 17): the system's fingerprint / face prompt. Granted at install; nothing is asked. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 </manifest>

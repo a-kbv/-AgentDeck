@@ -45,6 +45,9 @@
 	     library comes through the system's picker, which asks for nothing. -->
 	<key>NSCameraUsageDescription</key>
 	<string>AgentDeck uses the camera to scan the pairing code from your computer, and to take a photo you send to a session.</string>
+	<!-- The app's lock (docs/MOBILE.md 17): iOS ends an app that asks for Face ID without saying why. -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>AgentDeck uses Face ID to unlock the app when you have set its lock.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AgentDeck connects to your own relay and computers, which may be on this network.</string>
 	<key>UIApplicationSceneManifest</key>

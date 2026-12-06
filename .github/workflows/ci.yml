@@ -69,6 +69,7 @@ jobs:
       - run: npm run test:mobile-invite
       - run: npm run test:mobile-forward
       - run: npm run test:mobile-i18n
+      - run: npm run test:mobile-lock
       - run: npm run test:mobile-text
       - run: npm run test:mobile-select
       - name: Package (unpacked, no installer)

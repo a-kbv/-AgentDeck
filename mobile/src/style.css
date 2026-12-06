@@ -715,6 +715,37 @@ button.node-row:active { background: var(--card-hover); border-color: var(--line
 #app.screen-terminal ~ .toast { top: auto; bottom: calc(108px + var(--sab)); }
 .kb-open #app.screen-terminal ~ .toast { bottom: calc(58px + var(--sab)); }
 
+/* The lock (lock-ui.js): a PIN pad over everything. While the app is locked nothing else in the page is there to be
+   seen, focused or pressed - whatever is added to it meanwhile. */
+body.locked > :not(.lock-screen) { visibility: hidden !important; }
+.sheet-backdrop.lock-screen { z-index: 100; align-items: center; background: var(--bg); padding: calc(12px + var(--sat)) calc(16px + var(--sar)) calc(12px + var(--sab)) calc(16px + var(--sal)); overflow-y: auto; }
+.lock-box { position: relative; display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 320px; margin: auto; text-align: center; }
+.lock-box h1 { margin-top: 12px; font-size: 19px; font-weight: 700; }
+.lock-sub { margin-top: 4px; min-height: 18px; color: var(--muted); font-size: 13.5px; }
+.pin-dots { display: flex; gap: 12px; justify-content: center; margin: 18px 0 6px; min-height: 14px; }
+.pin-dots i { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.pin-dots i.on { background: var(--accent); border-color: var(--accent); }
+.lock-state { min-height: 20px; color: var(--muted); font-size: 13px; }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 72px); gap: 12px 20px; justify-content: center; margin-top: 10px; }
+.pin-key { display: grid; place-items: center; width: 72px; height: 62px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text); font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.pin-key:active { background: var(--card-hover); border-color: var(--line-2); }
+.pin-key:disabled { opacity: .4; }
+.pin-key[data-act] { border-color: transparent; background: none; color: var(--muted); }
+.pin-key[data-act="ok"]:not(:disabled), .pin-key[data-act="bio"] { color: var(--accent); }
+.pin-key .ic { width: 24px; height: 24px; }
+.lock-foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; min-height: 36px; margin-top: 16px; }
+.lock-ask { position: absolute; inset: -8px; z-index: 1; display: flex; flex-direction: column; justify-content: center; gap: 16px; padding: 16px; background: var(--bg); text-align: left; }
+.lock-ask p { color: var(--text); font-size: 14.5px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+.lock-box.shake { animation: shake .3s; }
+@keyframes shake { 25% { transform: translateX(-7px); } 75% { transform: translateX(7px); } }
+@media (max-height: 560px) {
+  .lock-box .logo { display: none; }
+  .pin-pad { gap: 6px 20px; }
+  .pin-key { height: 46px; font-size: 20px; }
+  .pin-dots { margin: 10px 0 2px; }
+  .lock-foot { margin-top: 8px; }
+}
+
 .sheet-backdrop { position: fixed; z-index: 50; inset: 0; background: var(--backdrop); display: flex; align-items: flex-end; justify-content: center; }
 .sheet { width: 100%; max-width: 520px; padding: 18px 16px calc(14px + var(--sab)); background: var(--panel); border-radius: var(--r-xl) var(--r-xl) 0 0; border-top: 1px solid var(--line-2); animation: rise .2s ease-out; }
 .sheet p { font-size: 14.5px; line-height: 1.5; margin-bottom: 16px; overflow-wrap: anywhere; } /* a file's long name breaks */
