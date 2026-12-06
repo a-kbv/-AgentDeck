@@ -3,7 +3,7 @@ name: Preview test builds
 
 on:
   push:
-    branches: [atanas/files]
+    branches: [atanas/files, atanas/phone-preview]
   workflow_dispatch:
 
 permissions:
