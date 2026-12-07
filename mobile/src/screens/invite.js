@@ -13,7 +13,9 @@ import { inviteWays, makeInvite, qrPath, MAX_NODES } from "../invite.js";
 
 // Why a computer is not in the code, in words.
 const why = code => code === "outdated" ? t("invite.outdated") : code === "needsRelay" ? t("invite.needsRelay")
-  : code === "tooMany" ? t("invite.tooMany", { n: MAX_NODES }) : errorText(code);
+  : code === "tooMany" ? t("invite.tooMany", { n: MAX_NODES }) : code === "needsDesktop" ? t("invite.needsDesktop") : errorText(code);
+// May the computer be ticked: one that is on, or one that is off and reached later.
+const can = c => c.ok || c.later;
 
 export function render(el, ctx) {
   const provider = ctx.store.provider;
@@ -34,7 +36,8 @@ export function render(el, ctx) {
       body.innerHTML = `<div class="note warn" role="status">${icon("alert")}<div class="note-text">${esc(t("invite.nothing"))}</div></div>`;
       return;
     }
-    const picked = way.computers.filter(c => c.ok && !off.has(c.id));
+    const picked = way.computers.filter(c => can(c) && !off.has(c.id));
+    const inCode = picked.filter(c => c.ok);
     body.innerHTML = `<p class="lead">${esc(t("invite.lead"))}</p>
       ${ways.length > 1 ? `<h2 class="group">${esc(t("invite.through"))}</h2>
         <div class="cards">${ways.map(w => `<label class="node-row pick"><input type="radio" name="way" value="${esc(w.relay)}"${w.relay === relay ? " checked" : ""}>
@@ -42,13 +45,13 @@ export function render(el, ctx) {
           <span class="row-main"><span class="row-title"><span class="name">${esc(w.relay ? w.name : t("invite.direct"))}</span></span>
           ${w.relay ? "" : `<span class="row-sub">${esc(t("invite.directHint"))}</span>`}</span></label>`).join("")}</div>` : ""}
       <h2 class="group">${esc(t("invite.computers"))}</h2>
-      <div class="cards">${way.computers.map(c => `<label class="node-row pick${c.ok ? "" : " off"}"><input type="checkbox" value="${esc(c.id)}"${c.ok && !off.has(c.id) ? " checked" : ""}${c.ok ? "" : " disabled"}>
+      <div class="cards">${way.computers.map(c => `<label class="node-row pick${c.ok ? "" : " off"}"><input type="checkbox" value="${esc(c.id)}"${can(c) && !off.has(c.id) ? " checked" : ""}${can(c) ? "" : " disabled"}>
         <span class="node-ic">${kindIcon(c.kind)}</span>
         <span class="row-main"><span class="row-title"><span class="name">${esc(c.name)}</span></span>
-        ${c.ok ? "" : `<span class="row-sub">${esc(why(c.why))}</span>`}</span></label>`).join("")}</div>
-      ${picked.length > MAX_NODES ? `<p class="fine">${esc(t("invite.tooMany", { n: MAX_NODES }))}</p>` : ""}
+        ${c.ok ? "" : `<span class="row-sub">${esc(c.later ? t("invite.offLater") : why(c.why))}</span>`}</span></label>`).join("")}</div>
+      ${inCode.length > MAX_NODES ? `<p class="fine">${esc(t("invite.overLater", { n: MAX_NODES }))}</p>` : ""}
       ${error ? `<p class="form-state bad" role="alert">${esc(error)}</p>` : ""}
-      <div class="foot-actions"><button class="btn primary" data-act="make"${busy || !picked.length ? " disabled" : ""}>${busy ? '<i class="spinner"></i>' : icon("scan")}<span>${esc(t(busy ? "invite.making" : "invite.make"))}</span></button></div>`;
+      <div class="foot-actions"><button class="btn primary" data-act="make"${busy || !inCode.length ? " disabled" : ""}>${busy ? '<i class="spinner"></i>' : icon("scan")}<span>${esc(t(busy ? "invite.making" : "invite.make"))}</span></button></div>`;
   }
 
   function left() {
@@ -62,6 +65,7 @@ export function render(el, ctx) {
         : `<div class="note warn" role="status">${icon("alert")}<div class="note-text">${esc(t("invite.noQr"))}</div></div>`}
       <p class="hint" role="timer">${esc(t("invite.expires"))} <b data-left>${left()}</b></p>
       <p class="summary">${esc(t("invite.included", { names: made.included.join(", ") }))}</p>
+      ${made.later.length ? `<p class="summary">${esc(t("invite.later", { names: made.later.join(", ") }))}</p>` : ""}
       ${made.skipped.length ? `<p class="summary">${esc(t("invite.skipped"))} ${made.skipped.map(x => `${esc(x.name)} <span class="bad">(${esc(why(x.code))})</span>`).join(", ")}</p>` : ""}
       <p class="fine">${esc(t("invite.once"))}</p>
       <div class="foot-actions"><button class="btn sm" data-act="copy">${icon("copy")}<span>${esc(t("invite.copy"))}</span></button>
@@ -101,7 +105,7 @@ export function render(el, ctx) {
     busy = true;
     error = "";
     draw();
-    const r = await makeInvite({ provider, relay, ids: way.computers.filter(c => c.ok && !off.has(c.id)).map(c => c.id) })
+    const r = await makeInvite({ provider, relay, ids: way.computers.filter(c => can(c) && !off.has(c.id)).map(c => c.id) })
       .catch(err => ({ ok: false, code: err?.code || "failed", name: "", skipped: [] }));
     busy = false;
     if (r.ok) made = r;

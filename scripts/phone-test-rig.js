@@ -72,10 +72,10 @@ async function chromePath() {
   for (const p of candidates) { try { await fs.promises.access(p); return p; } catch {} }
   throw new Error("Chrome is required. Set AGENTDECK_TEST_CHROME to its executable.");
 }
-// The test Chrome, headless, with its profile in `dir`.
-async function launch(executable, dir) {
+// The test Chrome, headless, with its profile in `dir`. extra: more switches (a made-up camera, for the scanner).
+async function launch(executable, dir, extra = []) {
   await fs.promises.mkdir(dir, { recursive: true });
-  const child = spawn(executable, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--window-size=1100,800", "about:blank"], { windowsHide: true, stdio: "ignore" });
+  const child = spawn(executable, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--window-size=1100,800", ...extra, "about:blank"], { windowsHide: true, stdio: "ignore" });
   let endpoint;
   await waitFor(async () => {
     if (child.exitCode !== null) throw new Error(`Test Chrome exited (${child.exitCode})`);

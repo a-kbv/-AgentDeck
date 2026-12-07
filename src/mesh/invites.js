@@ -15,11 +15,12 @@ const TAG = /^[0-9a-f]{64}$/;
 function createInvites({ now = Date.now, ttlMs = INVITE_TTL_MS } = {}) {
   let list = []; // { code, tag, expires }, oldest first
   const prune = () => { const t = now(); list = list.filter(x => x.expires > t); };
-  // -> { code, expires }
-  function mint() {
+  // -> { code, expires }. also: the ids of computers the phone that pairs with this invite is meant to reach as well
+  // (grants.js) - found again on the invite when it is used.
+  function mint({ also = [] } = {}) {
     prune();
     const code = longToken();
-    const x = { code, tag: inviteTag(code), expires: now() + ttlMs };
+    const x = { code, tag: inviteTag(code), expires: now() + ttlMs, also: [...also] };
     list.push(x);
     while (list.length > MAX_INVITES) list.shift();
     return { code, expires: x.expires };

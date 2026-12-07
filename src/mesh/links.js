@@ -19,6 +19,8 @@ const { loadIdentity } = require("./identity");
 const { createPeers, ID } = require("./peers");
 const { createPairGuard, createAdmission, addressSource } = require("./pair-guard");
 const { createInvites } = require("./invites");
+const { createGrants } = require("./grants");
+const GRANT_RETRY_MS = 60000;
 const pairProof = require("./pair-proof");
 const { createServer } = require("./server");
 const { connect } = require("./client");
@@ -39,13 +41,14 @@ const BUSY_ANSWER_MS = 3000;
 // on the local network (off in tests); relayOnly: serve no api, only pair and relay; listen: the address the mesh
 // server binds ("" or omitted: all; "127.0.0.1": a node reached only through a relay on the same machine);
 // inviteTtlMs: how long a phone's one-time invite lives (invites.js; tests only).
-function createLinks({ dir, defaultName, kind, version, api, log = () => {}, discover = true, relayOnly = false, listen = "", inviteTtlMs = 0 }) {
+// grantTtlMs: how long a phone's grant for a computer that was away waits (grants.js; tests only).
+function createLinks({ dir, defaultName, kind, version, api, log = () => {}, discover = true, relayOnly = false, listen = "", inviteTtlMs = 0, grantTtlMs = 0 }) {
   const out = new EventEmitter();
   const links = new Map();   // peer id -> { link, initiatedHere, info, address, port }
   const retries = new Map(); // peer id -> { timer, delay }
   const incompatible = new Map(); // peer id -> explicit update-required reason
   const adopting = new Map();     // peer id -> its links still waiting for hello (adopt), which forget() closes too
-  let identity = null, peers = null, server = null, discovery = null, running = false;
+  let identity = null, peers = null, grants = null, server = null, discovery = null, running = false;
   let guard = createPairGuard();
   // Connections that have not shown who they are yet (pair-guard.js createAdmission).
   const admission = createAdmission();
@@ -135,7 +138,7 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
     const link = createLink(ws, {
       onRequest: (method, params) => {
         if (!stillPaired()) throw unpaired();
-        if (method === "pair.invite" || method === "peers.revoke") {
+        if (method === "pair.invite" || method === "peers.revoke" || method === "peers.adopt" || method === "peers.offers") {
           if (!info) throw new HostError("handshake", "The protocol handshake has not completed.");
           return manage(id, method, params);
         }
@@ -249,6 +252,8 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
     peers.update(id, { name: info.name || peer.name, kind: info.kind || peer.kind, address: entry.routed ? peer.address : address, port: entry.routed ? peer.port : entry.port, ...(dialled ? { reached: dialled } : {}), lastSeen: Date.now() });
     log(`link up: ${info.name || id.slice(0, 8)} at ${address}:${entry.port} (${initiatedHere ? "called" : "answered"})`);
     out.emit("link", { node: id, up: true });
+    // A computer that is back: the phones that were promised it (grants.js).
+    if (!web) setTimeout(() => carryGrants(), 0);
     changed();
     return link;
   }
@@ -394,7 +399,15 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
       if (session.invite) invites.use(session.invite);
       const p = params || {};
       // A phone is "mobile" with the key it showed; a computer is never "mobile" (peers.js).
-      if (web) peers.add({ id, name: String(p.name || "").slice(0, 60), kind: "mobile", key: web.initiator, address: "", port: 0 });
+      if (web) {
+        peers.add({ id, name: String(p.name || "").slice(0, 60), kind: "mobile", key: web.initiator, address: "", port: 0 });
+        // The computers the code could not carry (grants.js): this node hands them the phone once it is linked with
+        // them - at once for those that are (the ones over what a code holds).
+        if (session.invite?.also.length) {
+          grants.add({ id, key: web.initiator, name: String(p.name || "").slice(0, 60) }, session.invite.also);
+          setTimeout(() => carryGrants(), 0);
+        }
+      }
       else peers.add({ id, name: String(p.name || "").slice(0, 60), kind: p.kind === "host" ? "host" : "desktop", ...(address === undefined ? {} : { address: p.routed ? "" : address, port: p.routed ? 0 : Number(p.port) || 0 }) });
       if (!session.invite) peers.regenerate();
       out.emit("self", self());
@@ -534,9 +547,55 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   // ---------- phones: invites and revoking (docs/MOBILE.md 4, 5) ----------
   // A one-time pairing code for a phone, made here: what pair.invite answers, and what this node's own Settings use.
   // key: this node's Noise public key (hex), which the phone checks at the handshake.
-  function invite() {
-    const { code, expires } = invites.mint();
-    return { id: identity.id, key: Buffer.from(identity.noise.publicKey).toString("hex"), name: identity.settings.name, kind, code, expires };
+  // also: the ids of computers the phone is meant to reach as well, though they are not in its code - off now, or
+  // over what a code holds (grants.js). Only computers this node is paired with count; the rest is dropped unsaid.
+  // A relay holds none: no computer lets it bring anybody in. The answer says which it kept (also), so that whoever
+  // makes the code promises only what some node of the code can carry out.
+  function invite({ also = [] } = {}) {
+    const wanted = relayOnly ? [] : [...new Set(Array.isArray(also) ? also.slice(0, 64) : [])].filter(x => typeof x === "string" && ID.test(x) && x !== identity.id && peers.get(x) && peers.get(x).kind !== "mobile");
+    const { code, expires } = invites.mint({ also: wanted });
+    return { id: identity.id, key: Buffer.from(identity.noise.publicKey).toString("hex"), name: identity.settings.name, kind, code, expires, also: wanted };
+  }
+  const about = () => ({ id: identity.id, key: Buffer.from(identity.noise.publicKey).toString("hex"), name: identity.settings.name, kind });
+  // The grants this node holds, carried out for every computer it is linked with now (grants.js): the computer is
+  // handed the phone's key (peers.adopt) and the phone is owed what it needs to dial the computer (peers.offers; told
+  // at once when it is linked here). A phone this node no longer trusts is vouched for nowhere. A computer that does
+  // not know the call yet (an older AgentDeck), or does not answer, is asked again when it links next; one that
+  // refuses - this node may not control it - is given up.
+  // Asked for while it runs (two computers back at once): it runs once more. What a linked computer did not answer
+  // is tried again every GRANT_RETRY_MS, for as long as it stays linked.
+  let carrying = false, carryAgain = false, carryTimer = null;
+  async function carryGrants() {
+    if (!running || !grants) return;
+    if (carrying) { carryAgain = true; return; }
+    carrying = true;
+    clearTimeout(carryTimer);
+    carryTimer = null;
+    try {
+      for (const g of grants.pending()) {
+        const phone = peers.get(g.phone);
+        if (!phone || phone.kind !== "mobile" || phone.key !== g.key) { grants.forgetPhone(g.phone); continue; }
+        if (!peers.get(g.target)) { grants.forgetNode(g.target); continue; }
+        if (!links.get(g.target)?.info) continue;
+        try {
+          const r = await call(g.target, "peers.adopt", { id: g.phone, key: g.key, name: phone.name || g.name }, { timeout: 15000 });
+          if (!r || r.id !== g.target || typeof r.key !== "string" || !ID.test(r.key)) throw new HostError("invalidData");
+          // Forgotten while the computer was asked: it is told to forget the phone again.
+          if (peers.get(g.phone)?.key !== g.key) { call(g.target, "peers.revoke", { id: g.phone }, { timeout: 10000 }).catch(() => {}); continue; }
+          grants.done(g.phone, { id: r.id, key: r.key, name: typeof r.name === "string" ? r.name : "", kind: r.kind });
+          log(`${peers.get(g.target)?.name || g.target.slice(0, 8)} now knows the phone ${phone.name || g.phone.slice(0, 8)}`);
+          links.get(g.phone)?.link.notify("peers.offer", {});
+        } catch (e) {
+          if (["notAllowed", "invalidData", "relayOnly"].includes(e?.code)) grants.drop(g.phone, g.target);
+        }
+      }
+    } finally { carrying = false; }
+    if (!running) return;
+    if (carryAgain) { carryAgain = false; return void setTimeout(() => carryGrants(), 0); }
+    if (grants.pending().some(g => links.get(g.target)?.info)) {
+      carryTimer = setTimeout(() => carryGrants(), GRANT_RETRY_MS);
+      carryTimer.unref?.();
+    }
   }
   // What a paired peer may ask of this node about its peers. pair.invite {} -> invite(): for a peer that may control
   // this node - a desktop, or a phone, which adds another of its owner's devices (a tablet) from its own screen: it
@@ -544,13 +603,38 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   // paired computer or phone (the relay runs nothing a phone could reach; it only routes). peers.revoke { id } ->
   // { removed }: forgets a phone, for a computer that may control this node, and only a phone - a computer is
   // forgotten by hand where it is paired. Never for a phone: a lost one must not shut its owner's other phones out.
+  // peers.adopt { id, key, name } -> this node's { id, key, name, kind }: takes a phone on the word of a computer that
+  // may control this node - as its pair.invite would let that computer bring any phone in (grants.js: the phone was
+  // paired while this node was off, or its code was full). Only a phone, known by the key its id is made of; one
+  // this node has under another key is refused. peers.offers { got: [ids] } -> [{ id, key, name, kind }]: for a phone,
+  // the computers that took it this way and that it does not have yet.
   function manage(from, method, params) {
     const p = peers.get(from);
     const computer = Boolean(p) && p.kind !== "mobile";
+    if (method === "peers.offers") {
+      if (!p || p.kind !== "mobile") throw new HostError("notAllowed", "Only a paired phone is owed computers.");
+      const got = Array.isArray(params?.got) ? params.got.slice(0, 256).filter(x => typeof x === "string") : [];
+      return grants.offers(from, got);
+    }
+    if (method === "peers.adopt") {
+      if (!computer || p.control !== true) throw new HostError("notAllowed", "Only a computer that may control this one can bring a phone to it.");
+      const id = params?.id, key = params?.key;
+      let made = "";
+      try { made = typeof key === "string" && ID.test(key) ? idOf(Buffer.from(key, "hex")) : ""; } catch {}
+      if (typeof id !== "string" || !ID.test(id) || made !== id || id === identity.id) throw new HostError("invalidData", "That is not a phone's id and key.");
+      const known = peers.get(id);
+      if (known && (known.kind !== "mobile" || known.key !== key)) throw new HostError("notAllowed", "That id is paired here as something else.");
+      if (!known) {
+        peers.add({ id, name: String(params?.name || "").slice(0, 60), kind: "mobile", key, address: "", port: 0 });
+        log(`phone ${String(params?.name || "").slice(0, 60) || id.slice(0, 8)} taken on the word of ${p.name || from.slice(0, 8)}`);
+        changed();
+      }
+      return about();
+    }
     if (method === "pair.invite") {
       if (!p || !(p.control === true || relayOnly)) throw new HostError("notAllowed", "Only a computer or a phone that may control this one can ask it for a pairing code.");
       log(`a pairing invite for a phone, asked by ${p.kind === "mobile" ? "the phone " : ""}${p.name || from.slice(0, 8)}`);
-      return invite();
+      return invite({ also: params?.also });
     }
     if (!computer || p.control !== true) throw new HostError("notAllowed", "Only a computer that may control this one can make it forget a phone.");
     const target = params?.id;
@@ -590,6 +674,9 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
 
   // tell: the other side hears of it (and forgets this node) before the link closes.
   function forget(id, { tell = true } = {}) {
+    // What was promised to a phone goes with it, and so does what was promised of a computer (grants.js): a phone
+    // forgotten here must not come back by a grant.
+    if (peers.get(id)?.kind === "mobile") grants?.forgetPhone(id); else grants?.forgetNode(id);
     incompatible.delete(id);
     const l = links.get(id);
     links.delete(id);
@@ -670,6 +757,7 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   async function start() {
     const id = await loadIdentity(dir, { defaultName });
     peers = createPeers(dir, { long: kind === "host" });
+    grants = createGrants({ dir, ...(grantTtlMs ? { ttlMs: grantTtlMs } : {}) });
     identity = id;
     // A host's long code cannot be guessed: no lock for everyone there (pair-guard.js).
     guard = createPairGuard({ globalLock: kind !== "host" });
@@ -687,6 +775,7 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   }
   function stop() {
     running = false;
+    clearTimeout(carryTimer);
     relay.stop();
     for (const id of [...retries.keys()]) clearRetry(id);
     for (const l of links.values()) l.link.close(1001, "going away");

@@ -15,13 +15,17 @@ const label = n => n.name || n.id.slice(0, 8);
 // The ways a new device could reach the computers, from the provider's nodes (provider-relay.js nodes()):
 // [{ relay: id | "", name, computers: [{ id, name, kind, ok, why }] }] - one per relay that is online, then
 // "directly" (relay "") when a computer is dialled at its own address. why (when not ok): "offline", or "needsRelay"
-// (not reached that way). A way with no computer that could be included is left out.
+// (not reached that way). later: a computer that is off but can be chosen all the same - through a relay the new
+// device reaches it once it is on (makeInvite: later). A way with no computer that could be included is left out.
 export function inviteWays(nodes) {
   const computers = nodes.filter(n => n.kind !== "relay");
-  const row = (n, reached) => ({ id: n.id, name: label(n), kind: n.kind, ok: n.status === "online" && reached, why: n.status !== "online" ? "offline" : reached ? "" : "needsRelay" });
+  const row = (n, reached, relay) => {
+    const on = n.status === "online";
+    return { id: n.id, name: label(n), kind: n.kind, ok: on && reached, why: !on ? "offline" : reached ? "" : "needsRelay", later: !on && relay };
+  };
   const ways = nodes.filter(n => n.kind === "relay" && n.hub && n.status === "online")
-    .map(r => ({ relay: r.id, name: label(r), computers: computers.map(n => row(n, n.via.includes(r.id))) }));
-  ways.push({ relay: "", name: "", computers: computers.map(n => row(n, Boolean(n.hub && n.address && n.port))) });
+    .map(r => ({ relay: r.id, name: label(r), computers: computers.map(n => row(n, n.via.includes(r.id), true)) }));
+  ways.push({ relay: "", name: "", computers: computers.map(n => row(n, Boolean(n.hub && n.address && n.port), false)) });
   return ways.filter(w => w.computers.some(c => c.ok));
 }
 
@@ -29,45 +33,64 @@ export function inviteWays(nodes) {
 function checked(x, id) {
   const bad = () => Object.assign(new Error("Not a pairing invite."), { code: "invalidData" });
   if (!x || typeof x !== "object" || x.id !== id || !/^[0-9a-f]{64}$/.test(x.key) || typeof x.code !== "string" || !/^[0-9A-Z-]{26,40}$/.test(x.code) || !Number.isFinite(x.expires)) throw bad();
-  return { id: x.id, key: x.key, code: x.code, name: typeof x.name === "string" ? x.name.slice(0, 60) : "", kind: x.kind === "host" ? "host" : "desktop", expires: x.expires };
+  // also: the computers it will hand the new device on to (links.js invite); none from a node that does not say.
+  return { id: x.id, key: x.key, code: x.code, name: typeof x.name === "string" ? x.name.slice(0, 60) : "", kind: x.kind === "host" ? "host" : "desktop", expires: x.expires,
+    also: Array.isArray(x.also) ? x.also.filter(y => typeof y === "string") : [] };
 }
 
-// makeInvite({ provider, relay, ids, timeout }) -> { ok: true, text, expires, included: [name], skipped: [{ name,
-// code }] } or { ok: false, code, name, skipped }. relay: a way's relay ("" - directly); ids: the computers wanted,
-// in the order they go into the code (at most MAX_NODES; the rest is skipped with "tooMany"). code: an error's code
-// ("outdated": that AgentDeck does not give a phone invites yet; "noComputers": nobody gave one).
+// makeInvite({ provider, relay, ids, timeout }) -> { ok: true, text, expires, included: [name], later: [name],
+// skipped: [{ name, code }] } or { ok: false, code, name, skipped }. relay: a way's relay ("" - directly); ids: the
+// computers wanted, in the order they go into the code (at most MAX_NODES). code: an error's code ("outdated": that
+// AgentDeck does not give a phone invites yet; "noComputers": nobody gave one).
+// later: the wanted computers that are not in the code - off now, or over what a code holds - which the new device
+// reaches on its own afterwards: every computer of the code is told of them (pair.invite { also }, src/mesh/grants.js)
+// and a desktop among them hands them the new device's key once it is linked with them. That takes a relay (the
+// device was never given their address) and a desktop in the code whose AgentDeck knows how ("needsDesktop": none
+// does; "tooMany" without a relay).
 export async function makeInvite({ provider, relay = "", ids = [], timeout = 10000 }) {
   const nodes = provider.nodes();
   const way = inviteWays(nodes).find(w => w.relay === relay);
   const hub = relay ? nodes.find(n => n.id === relay) : null;
   if (!way || (relay && !hub)) return { ok: false, code: "offline", name: hub ? label(hub) : "", skipped: [] };
+  const skipped = [], entries = [];
+  const all = [...new Set(ids)].map(id => way.computers.find(c => c.id === id)).filter(Boolean);
+  const wanted = all.filter(c => c.ok).slice(0, MAX_NODES);
+  const rest = all.filter(c => !wanted.includes(c) && (c.ok || c.later));
+  for (const c of all) if (!c.ok && !c.later) skipped.push({ name: c.name, code: c.why });
+  // Who of the code can hand the new device on: a desktop (a host controls no computer) that is not behind this app.
+  const holder = wanted.some(c => { const n = nodes.find(y => y.id === c.id); return n.kind === "desktop" && !n.outdated; });
+  const later = hub && holder ? rest : [];
+  if (!later.length) for (const c of rest) skipped.push({ name: c.name, code: !hub ? (c.ok ? "tooMany" : "offline") : "needsDesktop" });
+  const also = later.map(c => c.id);
   const ask = async id => {
-    try { return checked(await provider.request(id, "pair.invite", {}, { timeout }), id); }
+    try { return checked(await provider.request(id, "pair.invite", also.length ? { also } : {}, { timeout }), id); }
     catch (e) { throw Object.assign(new Error(e?.message || "failed"), { code: OUTDATED.has(e?.code) ? "outdated" : e?.code || "failed" }); }
   };
-  const skipped = [], entries = [];
-  const wanted = [...new Set(ids)].map(id => way.computers.find(c => c.id === id)).filter(Boolean);
-  for (const c of wanted.splice(MAX_NODES)) skipped.push({ name: c.name, code: "tooMany" });
   // The relay first: without its invite the code is of no use, and the computers' invites would be spent for nothing.
   let rel = null;
   if (hub) {
     try { rel = await ask(hub.id); } catch (e) { return { ok: false, code: e.code, name: label(hub), skipped }; }
   }
   await Promise.all(wanted.map(async (c, i) => {
-    if (!c.ok) return void skipped.push({ name: c.name, code: c.why });
     try {
       const x = await ask(c.id), n = nodes.find(y => y.id === c.id);
-      entries[i] = { id: x.id, k: pairCode.hexToKey(x.key), c: x.code, n: x.name || c.name, t: x.kind, expires: x.expires, ...(hub ? {} : { a: n.address, p: n.port }) };
+      entries[i] = { id: x.id, k: pairCode.hexToKey(x.key), c: x.code, n: x.name || c.name, t: x.kind, expires: x.expires, also: x.also, ...(hub ? {} : { a: n.address, p: n.port }) };
     } catch (e) { skipped.push({ name: c.name, code: e.code }); }
   }));
   const list = entries.filter(Boolean);
   if (!list.length) return { ok: false, code: "noComputers", name: "", skipped };
+  // Promised only what a desktop of the code keeps: it is paired with that computer (a host hands nobody on).
+  const kept = new Set(list.filter(x => x.t === "desktop").flatMap(x => x.also));
+  for (const c of later.splice(0)) {
+    if (kept.has(c.id)) later.push(c);
+    else skipped.push({ name: c.name, code: "needsDesktop" });
+  }
   try {
     const text = pairCode.encode({
       r: rel && { a: hub.address, p: hub.port, id: rel.id, k: pairCode.hexToKey(rel.key), c: rel.code, n: rel.name || label(hub) },
-      n: list.map(({ expires, ...x }) => x)
+      n: list.map(({ expires, also: _also, ...x }) => x)
     });
-    return { ok: true, text, expires: Math.min(...[rel, ...list].filter(Boolean).map(x => x.expires)), included: list.map(x => x.n || x.id.slice(0, 8)), skipped };
+    return { ok: true, text, expires: Math.min(...[rel, ...list].filter(Boolean).map(x => x.expires)), included: list.map(x => x.n || x.id.slice(0, 8)), later: later.map(c => c.name), skipped };
   } catch (e) {
     return { ok: false, code: e?.code || "failed", name: "", skipped };
   }

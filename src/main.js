@@ -1028,12 +1028,17 @@ const lanAddresses = () => Object.values(os.networkInterfaces()).flat().filter(a
 // An invite as a node answered pair.invite (mesh/links.js): checked before it goes into a QR code.
 function checkInvite(x, id) {
   if (!isObj(x) || x.id !== id || !/^[0-9a-f]{64}$/.test(x.key) || typeof x.code !== "string" || !/^[0-9A-Z-]{26,40}$/.test(x.code) || !Number.isFinite(x.expires)) throw new HostError("invalidData");
-  return { id: x.id, key: x.key, code: x.code, name: typeof x.name === "string" ? x.name.slice(0, 60) : "", kind: x.kind === "host" ? "host" : "desktop", expires: x.expires };
+  // also: the computers it will hand the phone on to (links.js invite); none from a node that does not say.
+  return { id: x.id, key: x.key, code: x.code, name: typeof x.name === "string" ? x.name.slice(0, 60) : "", kind: x.kind === "host" ? "host" : "desktop", expires: x.expires,
+    also: Array.isArray(x.also) ? x.also.filter(y => typeof y === "string") : [] };
 }
 // Adding a phone (docs/MOBILE.md 4): one-time invites from this computer and from the chosen ones, in one QR code.
 // relay: the id of the paired computer the phone dials ("" for none: the same network, every computer directly);
 // address: where the phone reaches that relay (or, with none, this computer), "host" or "host:port"; nodes: the ids of
-// the other computers the phone may use. -> { ok, text, expires, included: [names], skipped: [{ name, error }] }.
+// the other computers the phone may use. -> { ok, text, expires, included: [names], later: [names], skipped: [{ name,
+// error }] }. later: the chosen computers that are not in the code - off now, or over what a code holds - which the
+// phone reaches on its own afterwards: every node of the code is told of them (pair.invite { also }, mesh/grants.js),
+// and this computer, or another desktop of the code, hands them the phone's key once it is linked with them.
 async function invitePhone({ relay = "", address = "", nodes: wanted = [] } = {}) {
   const pairCode = require("./mesh/pair-code");
   const list = computers(), self = links.self();
@@ -1045,18 +1050,29 @@ async function invitePhone({ relay = "", address = "", nodes: wanted = [] } = {}
   const port = Number(m[2]) || (r ? r.port : self.port) || DEFAULT_PORT;
   if (port > 65535) return { ok: false, error: t("errors.badAddress") };
   const ids = [...new Set((Array.isArray(wanted) ? wanted : []).filter(id => typeof id === "string" && id !== relay && id !== self.id))];
-  const skipped = [], entries = [];
-  const own = links.invite();
+  const skipped = [], entries = [], later = [];
+  // What goes into the code: the computers that are on, up to what a code holds (this one is the first of them). The
+  // rest of the chosen ones is for later - through a relay only: without one the phone has no way to a computer whose
+  // address it was never given.
+  const chosen = ids.map(id => list.find(x => x.id === id)).filter(Boolean);
+  const inCode = new Set(chosen.filter(n => n.status === "online").slice(0, pairCode.MAX_NODES - 1).map(n => n.id));
+  for (const n of chosen) {
+    if (inCode.has(n.id) || n.relayOnly) continue;
+    const name = n.name || n.id.slice(0, 8);
+    if (r) later.push({ id: n.id, name });
+    else skipped.push({ name, error: n.status !== "online" ? t("errors.offline") : t("settings.phones.tooMany", { n: pairCode.MAX_NODES }) });
+  }
+  const also = later.map(x => x.id);
+  const own = links.invite({ also });
   entries.push({ ...own, ...(r ? {} : { a: host, p: port }) });
   await Promise.all(ids.map(async id => {
     const n = list.find(x => x.id === id);
-    if (!n) return;
+    if (!n || !inCode.has(id)) return;
     const name = n.name || id.slice(0, 8);
-    if (n.status !== "online") return void skipped.push({ name, error: t("errors.offline") });
     // Without a relay the phone dials every computer itself: only one this computer reaches directly has an address.
     if (!r && (n.via?.length || !n.address || !n.port)) return void skipped.push({ name, error: t("settings.phones.needsRelay") });
     try {
-      const x = checkInvite(await links.call(id, "pair.invite", {}, { timeout: 10000 }), id);
+      const x = checkInvite(await links.call(id, "pair.invite", also.length ? { also } : {}, { timeout: 10000 }), id);
       entries.push({ ...x, ...(r ? {} : { a: n.address, p: n.port }) });
     } catch (e) {
       skipped.push({ name, error: ["unpaired", "unknownMethod"].includes(e.code) ? t("settings.phones.outdated") : translated(e).message });
@@ -1071,13 +1087,18 @@ async function invitePhone({ relay = "", address = "", nodes: wanted = [] } = {}
   // This computer first, the others in the order they were ticked; the rest stays out of an easily scanned code.
   const order = new Map(ids.map((id, i) => [id, i]));
   const nodes = [entries[0], ...entries.slice(1).sort((a, b) => order.get(a.id) - order.get(b.id))];
-  for (const x of nodes.splice(pairCode.MAX_NODES)) skipped.push({ name: x.name || x.id.slice(0, 8), error: t("settings.phones.tooMany", { n: pairCode.MAX_NODES }) });
+  // Promised only what a desktop of the code keeps (it is paired with that computer, and a host hands nobody on).
+  const kept = new Set(nodes.filter(x => x.kind === "desktop").flatMap(x => x.also || []));
+  for (const x of later.splice(0)) {
+    if (kept.has(x.id)) later.push(x);
+    else skipped.push({ name: x.name, error: t("settings.phones.noHolder") });
+  }
   try {
     const text = pairCode.encode({
       r: rel && { a: host, p: port, id: rel.id, k: pairCode.hexToKey(rel.key), c: rel.code, n: rel.name || r.name || "" },
       n: nodes.map(x => ({ id: x.id, k: pairCode.hexToKey(x.key), c: x.code, n: x.name || "", t: x.kind, ...(x.a ? { a: x.a, p: x.p } : {}) }))
     });
-    return { ok: true, text, expires: Math.min(...[rel, ...nodes].filter(Boolean).map(x => x.expires)), included: nodes.map(x => x.name || x.id.slice(0, 8)), skipped };
+    return { ok: true, text, expires: Math.min(...[rel, ...nodes].filter(Boolean).map(x => x.expires)), included: nodes.map(x => x.name || x.id.slice(0, 8)), later: later.map(x => x.name), skipped };
   } catch (e) {
     return { ok: false, error: translated(e).message };
   }

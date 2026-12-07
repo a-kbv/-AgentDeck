@@ -1,5 +1,7 @@
 // The QR scanner: the camera through getUserMedia in the WebView, frames decoded by jsQR (pure JS, nothing native,
-// nothing from Google). The text found goes to the pairing screen. A camera with a light gets a button for it in the
+// nothing from Google). What is decoded is the square in the middle of the frame - what the viewfinder shows - at up
+// to MAX_SIDE pixels a side: a code of twelve computers (125 modules, pair-code.js) then has five pixels a module,
+// where the whole frame scaled to 720 gave it under three. The text found goes to the pairing screen. A camera with a light gets a button for it in the
 // header. With no camera (or no access to it) there is no viewfinder: a note says so and offers pairing by hand.
 // params: from - "pair" when the pairing screen opened it (pairing by hand is then one step back).
 import jsQR from "jsqr";
@@ -9,7 +11,7 @@ import { icon, iconBtn } from "../icons.js";
 import { header, wireBack } from "./parts.js";
 import { looksLikePayload } from "../pairing.js";
 
-const MAX_SIDE = 720; // frames are scaled down to this before decoding
+const MAX_SIDE = 1080; // the middle square of a frame is scaled down to this before decoding
 
 export function render(el, ctx, p) {
   el.innerHTML = `${header(t("scan.title"), { back: true, actions: iconBtn("bolt", t("scan.torch"), 'data-act="torch" aria-pressed="false" hidden') })}
@@ -63,10 +65,9 @@ export function render(el, ctx, p) {
   function tick() {
     if (done) return;
     if (video.readyState >= 2 && video.videoWidth) {
-      const k = Math.min(1, MAX_SIDE / Math.max(video.videoWidth, video.videoHeight));
-      canvas.width = Math.round(video.videoWidth * k);
-      canvas.height = Math.round(video.videoHeight * k);
-      g.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh);
+      canvas.width = canvas.height = Math.round(Math.min(side, MAX_SIDE));
+      g.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
       const img = g.getImageData(0, 0, canvas.width, canvas.height);
       const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
       if (code?.data) return found(code.data);
@@ -77,7 +78,7 @@ export function render(el, ctx, p) {
   (async () => {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) return noCamera(window.isSecureContext ? "scan.noCamera" : "scan.insecure");
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
       if (done) return stop();
       video.srcObject = stream;
       await video.play();

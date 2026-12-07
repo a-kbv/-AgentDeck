@@ -20,7 +20,10 @@
 // (the same network). id: the node's id (64 hex: what the routes know it by); k: its Noise static public key (32 bytes,
 // base64url) - the phone pairs only with the key in the code, so whoever answers in a node's place is refused before
 // anything is sent; c: a one-time invite (pair.invite: 128 random bits, 10 minutes, one phone); n: its name. At most
-// MAX_NODES computers, so the code stays easy to scan.
+// MAX_NODES computers, so the code stays easy to scan: twelve make a code of 125 modules a side, which the app's
+// scanner reads from a frame 1080 pixels a side (mobile/src/screens/scan.js) with more pixels a module than the six
+// of before had at 720. A code of six or fewer is the same text as before, so an app from before reads it; one of
+// more it refuses as no pairing code. The computers a code cannot carry are reached another way (grants.js).
 //
 // An invite is named to the node by its tag (inviteTag): the node holds several and must know which one this pairing
 // proves - the code itself is never sent. The tag is a hash of 128 random bits, so it tells nothing about the code;
@@ -31,7 +34,7 @@ const { normCode } = require("./pair-proof");
 
 const PREFIX = "AGENTDECK-PAIR:2:";
 const MAX_TEXT = 4096;
-const MAX_NODES = 6;
+const MAX_NODES = 12;
 const ROUTE_TIMEOUT_MS = 20000;
 const ID = /^[0-9a-f]{64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/;

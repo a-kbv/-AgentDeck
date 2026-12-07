@@ -275,6 +275,7 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
         if (!info) return;
         if (name === "forget") return drop(peer.id);
         if (name === "relay.routes") { if (direct) setRoutes(peer.id, data); return; }
+        if (name === "peers.offer") { takeOffers(peer.id); return; }
         out.emit("event", { node: peer.id, name, data });
       },
       onBinary: data => { if (info) out.emit("binary", { node: peer.id, data }); },
@@ -305,6 +306,31 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
     log(`link up: ${info.name || peer.id.slice(0, 8)}${via ? ` via ${via.slice(0, 8)}` : ""}`);
     out.emit("link", { node: peer.id, up: true });
     emitNodes();
+    takeOffers(peer.id);
+  }
+  // The computers this phone was meant to reach but its pairing code could not carry (grants.js: off then, or over
+  // what a code holds): a computer it paired with has handed them its key since, and says here what they are - id,
+  // key, name. They are kept as if paired and dialled through the relay. Asked on every link-up and when the computer
+  // says there is news ("peers.offer"), and only of a desktop - by the kind this phone kept when it paired, not by
+  // what the node says of itself now: a relay or a host hands nobody on (no computer lets it), so its word that it
+  // does is not taken. A computer with an older AgentDeck does not know the question.
+  const asking = new Set();
+  async function takeOffers(id) {
+    const c = conns.get(id);
+    if (!c || peers.get(id)?.kind !== "desktop" || c.info.relayOnly || asking.has(id)) return;
+    asking.add(id);
+    try {
+      const offered = await c.link.call("peers.offers", { got: [...peers.keys()] }, { timeout: 10000 });
+      if (conns.get(id) !== c || !running) return;
+      for (const x of Array.isArray(offered) ? offered.slice(0, 64) : []) {
+        const p = cleanPeer({ ...x, address: "", port: 0, pairedAt: Date.now() });
+        if (!p || p.id === selfId || peers.has(p.id)) continue;
+        log(`${p.name || p.id.slice(0, 8)} added on the word of ${c.info.name || id.slice(0, 8)}`);
+        try { keep(p); } catch {}
+      }
+      // Said back, so that the computer need not keep what the phone has by now.
+      if (Array.isArray(offered) && offered.length) c.link.call("peers.offers", { got: [...peers.keys()] }, { timeout: 10000 }).catch(() => {});
+    } catch {} finally { asking.delete(id); }
   }
   const hello = () => ({ id: selfId, name, kind: "mobile", version, protocol: PROTOCOL, level: LEVEL, relay: 0, port: 0 });
   // A node's new name, from a hello on its link that is up (only the name: nothing else changes on a live link).

@@ -226,8 +226,11 @@
     const others = state.nodes.filter(n => n.id !== relayId && !n.relayOnly);
     const row = n => {
       const direct = !(n.via || []).length && n.address;
-      const why = n.status !== "online" ? t("settings.nodes.offline") : !relayId && !direct ? t("settings.phones.needsRelay") : "";
-      const can = !why;
+      // A computer that is off can be ticked all the same when there is a relay: the phone reaches it once it is on
+      // (main.js invitePhone: later).
+      const off = n.status !== "online";
+      const why = off ? t(relayId ? "settings.phones.offLater" : "settings.nodes.offline") : !relayId && !direct ? t("settings.phones.needsRelay") : "";
+      const can = !why || (off && Boolean(relayId));
       return `<label class="vs-phone-node"><input type="checkbox" data-phone-node="${esc(n.id)}" ${can && ticked(n.id) ? "checked" : ""} ${can ? "" : "disabled"}><b>${esc(n.name || n.id.slice(0, 8))}</b><small>${esc(why)}</small></label>`;
     };
     return `<form class="confirm-form" method="dialog">
@@ -273,6 +276,7 @@
       <div class="vs-qr" id="phoneQr">${qrSvg(x.text)}</div>
       <div class="vs-phone-left" id="phoneLeft"></div>
       <p>${esc(t("settings.phones.for", { list: x.included.join(", ") }))}</p>
+      ${x.later?.length ? `<div class="vs-hint">${esc(t("settings.phones.later", { list: x.later.join(", ") }))}</div>` : ""}
       ${x.skipped.map(s => `<div class="vs-hint warn">${esc(t("settings.phones.skipped", { name: s.name, error: s.error }))}</div>`).join("")}
       <div class="vs-phone-label">${esc(t("settings.phones.paste"))}</div>
       <textarea class="input mono" readonly id="phoneText">${esc(x.text)}</textarea>

@@ -40,6 +40,8 @@
     "test:noise": "node scripts/test-noise.js",
     "test:web-link": "node scripts/test-web-link.js",
     "test:phone-invites": "node scripts/test-phone-invites.js",
+    "test:phone-grants": "node scripts/test-phone-grants.js",
+    "test:mobile-scan-live": "node scripts/test-mobile-scan-live.js",
     "test:web-hardening": "node scripts/test-web-hardening.js",
     "test:mobile-provider": "node scripts/test-mobile-provider.js",
     "test:mobile-invite": "node scripts/test-mobile-invite.js",

@@ -6,7 +6,9 @@
 //   * a computer that is offline, or that gives a phone no invites (an older AgentDeck), is left out and named; a
 //     relay that gives none fails the whole code before any computer is asked;
 //   * without a relay the code carries the computer's own address, and pairs;
-//   * more computers than a code holds: the rest is named; nobody gave an invite: no code;
+//   * a computer that is off can be chosen (through a relay): it is not in the code, and the computers of the code
+//     are told it is wanted too; so are the ones over a code's size; with no desktop in the code to hand the device
+//     on, they are named as left out;
 //   * the QR picture: drawn for the smallest and the largest code, and (where jsQR is installed) read back.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -119,17 +121,35 @@ const entry = (inv, extra = {}) => ({ id: inv.id, k: pairCode.hexToKey(inv.key),
     await b.stop();
     await wait(() => first.nodes().find(n => n.id === selfB.id)?.status !== "online", "B seen offline");
     ways = inviteWays(first.nodes());
-    assert.deepEqual(ways[0].computers.find(c => c.id === selfB.id), { id: selfB.id, name: "B", kind: "desktop", ok: false, why: "offline" });
-    const without = await makeInvite({ provider: first, relay: selfR.id, ids: [selfA.id, selfB.id] });
-    assert.deepEqual([without.ok, without.included, without.skipped], [true, ["A"], [{ name: "B", code: "offline" }]]);
+    assert.deepEqual(ways[0].computers.find(c => c.id === selfB.id), { id: selfB.id, name: "B", kind: "desktop", ok: false, why: "offline", later: true }, "off, and still to be chosen: reached later");
+    // B is not in the code; A - a desktop of the code - is told that B is wanted too (scripts/test-phone-grants.js
+    // follows that to the end).
+    const told = [];
+    const listening = { nodes: () => first.nodes(), request: (id, method, params, ...rest) => { told.push([id, params]); return first.request(id, method, params, ...rest); } };
+    const without = await makeInvite({ provider: listening, relay: selfR.id, ids: [selfA.id, selfB.id] });
+    assert.deepEqual([without.ok, without.included, without.later, without.skipped], [true, ["A"], ["B"], []]);
+    assert.deepEqual(told, [[selfR.id, { also: [selfB.id] }], [selfA.id, { also: [selfB.id] }]]);
+    assert.deepEqual(pairCode.decode(without.text).n.map(x => x.id), [selfA.id]);
+    // Without a relay there is no way to a computer that is off: it cannot be chosen.
+    assert.equal(inviteWays(lan.nodes())[0].computers.every(c => !c.later), true);
 
     // ---------- more computers than a code holds (a made-up provider) ----------
     const hex = n => n.toString(16).padStart(2, "0").repeat(32);
     const many = [{ id: hex(1), name: "Relay", kind: "relay", status: "online", hub: true, address: "relay.example.org", port: 7421, via: [] },
       ...Array.from({ length: MAX_NODES + 2 }, (_, i) => ({ id: hex(i + 2), name: `PC${i}`, kind: "desktop", status: "online", hub: false, via: [hex(1)] }))];
-    const fake = { nodes: () => many, request: async id => ({ id, key: hex(parseInt(id.slice(0, 2), 16) + 100), name: many.find(n => n.id === id).name, kind: "desktop", code: "0123-4567-89AB-CDEF-GHJK-MNPQ-RS", expires: Date.now() + 600000 }) };
+    const fake = { nodes: () => many, request: async (id, _method, params) => ({ also: params?.also || [], id, key: hex(parseInt(id.slice(0, 2), 16) + 100), name: many.find(n => n.id === id).name, kind: "desktop", code: "0123-4567-89AB-CDEF-GHJK-MNPQ-RS", expires: Date.now() + 600000 }) };
     const big = await makeInvite({ provider: fake, relay: hex(1), ids: many.slice(1).map(n => n.id) });
-    assert.deepEqual([big.ok, big.included.length, big.skipped], [true, MAX_NODES, [{ name: `PC${MAX_NODES}`, code: "tooMany" }, { name: `PC${MAX_NODES + 1}`, code: "tooMany" }]]);
+    assert.deepEqual([big.ok, big.included.length, big.later, big.skipped], [true, MAX_NODES, [`PC${MAX_NODES}`, `PC${MAX_NODES + 1}`], []], "the ones over the code's size are reached right after it");
+    // No desktop in the code that could hand the device on (only hosts, or an AgentDeck behind this app): said.
+    for (const patch of [{ kind: "headless" }, { outdated: true }]) {
+      const hosts = { ...fake, nodes: () => many.map(n => (n.kind === "relay" ? n : { ...n, ...patch })) };
+      const none = await makeInvite({ provider: hosts, relay: hex(1), ids: many.slice(1).map(n => n.id) });
+      assert.deepEqual([none.ok, none.included.length, none.later, none.skipped.map(x => x.code)], [true, MAX_NODES, [], ["needsDesktop", "needsDesktop"]]);
+    }
+    // A desktop of the code that is not paired with the computer keeps nothing of it: not promised.
+    const strangers = { ...fake, request: async (id, method, params) => ({ ...(await fake.request(id, method, params)), also: (params?.also || []).slice(0, 1) }) };
+    const half = await makeInvite({ provider: strangers, relay: hex(1), ids: many.slice(1).map(n => n.id) });
+    assert.deepEqual([half.later, half.skipped], [[`PC${MAX_NODES}`], [{ name: `PC${MAX_NODES + 1}`, code: "needsDesktop" }]]);
     const wrong = await makeInvite({ provider: { ...fake, request: async id => ({ ...(await fake.request(id)), id: hex(99) }) }, relay: hex(1), ids: [hex(2)] });
     assert.deepEqual([wrong.ok, wrong.code], [false, "invalidData"], "an answer that names another node is no invite");
 
