@@ -322,6 +322,10 @@ export function createRemoteFiles({ provider, node, plugin = null, whenOnline = 
   async function openFile(path, name, { type = "application/pdf", ...opts } = {}) {
     const r = await download(path, name, { ...opts, keep: false });
     try {
+      // Not over the app's lock, nor from behind it (the plugin's `ready`, where it has one - files-native.js); and
+      // not at all when it was given up while that was waited for (Stop, or the phone unpaired by "Forgot the PIN").
+      if (typeof plugin.ready === "function") await plugin.ready();
+      stopped(opts.signal);
       await plugin.open({ file: r.file, type });
     } catch (e) {
       await Promise.resolve().then(() => plugin.cancel({ file: r.file })).catch(() => {});

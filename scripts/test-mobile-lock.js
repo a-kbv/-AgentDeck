@@ -19,7 +19,11 @@ const { pathToFileURL } = require("node:url");
   let bio = { available: true, kind: "fingerprint", reason: "" }, bioAnswer = true, bioAsked = 0, during = null;
   const plugin = { available: async () => bio, authenticate: async () => { bioAsked++; during?.(); return bioAnswer; } };
   // iterations: 2 - the test is not about how slow the hash is.
-  const make = (biometric = plugin) => createLock({ read: async () => kept && JSON.parse(kept), write: async v => { writes++; kept = v && JSON.stringify(v); }, biometric, now: () => clock, iterations: 2 });
+  // The salt is made up too (a counter): what is kept is the same at every run, so that looking for the PIN's digits
+  // in it cannot fail by chance.
+  let salts = 0, rechecks = 0, failWrite = false;
+  const random = n => Uint8Array.from({ length: n }, (_, i) => (++salts * 37 + i * 11) & 255);
+  const make = (biometric = plugin) => createLock({ read: async () => kept && JSON.parse(kept), write: async v => { if (failWrite) throw new Error("no storage"); writes++; kept = v && JSON.stringify(v); }, biometric, now: () => clock, iterations: 2, random, recheck: () => { rechecks++; } });
   const code = c => e => e.code === c;
 
   // ---------- no lock ----------
@@ -125,6 +129,25 @@ const { pathToFileURL } = require("node:url");
   assert.equal(await lock.tryBiometric(), false, "a finger that is not the owner's");
   assert.equal(lock.state().locked, true);
   assert.deepEqual(await lock.tryPin("4821"), { ok: true }, "the PIN always works");
+  // The app really left while the prompt was up (an owner's check with the app open), and the system took the prompt
+  // away: that was an absence. Back while the prompt was still up: the caller is told to look again.
+  bioAnswer = false;
+  during = () => { lock.away(); clock += 4000; };
+  assert.equal(await lock.biometric(), false);
+  assert.equal(rechecks, 0, "not back yet: nothing to look at");
+  assert.equal(lock.back(), true, "left during a prompt that did not pass: locked on return");
+  await lock.tryPin("4821");
+  during = () => { lock.away(); clock += 4000; lock.back(); };
+  assert.equal(await lock.biometric(), false);
+  await Promise.resolve();
+  assert.equal(rechecks, 1, "back during the prompt: looked at again once it is over");
+  assert.equal(lock.back(), true);
+  await lock.tryPin("4821");
+  // The same with a prompt that passed: the owner was there.
+  bioAnswer = true;
+  assert.equal(await lock.biometric(), true);
+  assert.deepEqual([rechecks, lock.back()], [1, false]);
+  during = null;
   // A prompt that throws (cancelled, locked out) is a no.
   const throwing = make({ available: async () => bio, authenticate: async () => { throw new Error("cancelled"); } });
   await throwing.load();
@@ -153,6 +176,33 @@ const { pathToFileURL } = require("node:url");
     kept = damaged;
     assert.equal((await make().load()).set, false, `no lock: ${damaged.slice(0, 20)}`);
   }
+  // What could not be written is not so in memory either: a new PIN, the grace, the fingerprint, the removal.
+  failWrite = true;
+  await assert.rejects(lock.setPin("2468"));
+  await assert.rejects(lock.setAfter(60000));
+  await assert.rejects(lock.setBio(false));
+  await assert.rejects(lock.remove());
+  failWrite = false;
+  assert.deepEqual([lock.state().set, lock.state().len, lock.state().after, lock.state().bio], [true, 6, 0, true]);
+  lock.lockNow();
+  assert.deepEqual([(await lock.tryPin("2468")).ok, (await lock.tryPin("135790")).ok], [false, true]);
+  {
+    const before = kept;
+    kept = null;
+    const fresh = make();
+    await fresh.load();
+    failWrite = true;
+    await assert.rejects(fresh.setPin("2468"));
+    failWrite = false;
+    assert.equal(fresh.state().set, false, "a first PIN that was not kept is no lock");
+    kept = before;
+  }
+  // A wipe that could not remove what is kept leaves the lock as it was.
+  lock.lockNow();
+  failWrite = true;
+  await assert.rejects(lock.wipe());
+  failWrite = false;
+  assert.deepEqual([lock.state().set, lock.state().locked], [true, true]);
   await lock.wipe();
   assert.equal(kept, null);
   assert.deepEqual([lock.state().set, lock.state().locked], [false, false]);

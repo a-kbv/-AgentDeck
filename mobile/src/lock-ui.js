@@ -14,10 +14,12 @@ import { PIN_MIN, PIN_MAX } from "./lock.js";
 const clockText = ms => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
 // pad({ title, sub, len, cancel, bio, forgot, onPin, onBio, onForgot, waitMs }) -> { el, close(), state(text, bad),
-// wait(ms), done: Promise } - len: the PIN's length (sent when that many are typed), 0: any length, sent with OK.
+// wait(ms), done: Promise } - len: the PIN's length (sent when that many are typed), 0: any length, sent with OK;
+// or a function saying it, where it may change under the pad (a new PIN whose saving ended while the app was locked).
 // onPin(pin) -> true (the pad's work is done), { next: true } (typed again for another step), or { error, waitMs }
 // (wrong: said, and nothing is taken for waitMs).
 function pad({ title, sub = "", len = 0, cancel = false, bio = false, forgot = false, locked = false, onPin, onBio, onCancel, onForgot, waitMs = 0 }) {
+  const size = () => (typeof len === "function" ? len() : len);
   const el = document.createElement("div");
   el.className = `sheet-backdrop lock-screen${locked ? " lock-shut" : ""}`;
   const key = (label, attrs, inner = esc(label)) => `<button type="button" class="pin-key" ${attrs}>${inner}</button>`;
@@ -29,7 +31,7 @@ function pad({ title, sub = "", len = 0, cancel = false, bio = false, forgot = f
     <p class="lock-state" role="status" aria-live="polite"></p>
     <div class="pin-pad">
       ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => key(d, `data-d="${d}"`)).join("")}
-      ${bio ? key("", `data-act="bio" aria-label="${esc(t("lock.useBio"))}"`, icon("finger")) : len ? "<span></span>" : key("", `data-act="ok" aria-label="${esc(t("lock.ok"))}"`, icon("check"))}
+      ${bio ? key("", `data-act="bio" aria-label="${esc(t("lock.useBio"))}"`, icon("finger")) : size() ? "<span></span>" : key("", `data-act="ok" aria-label="${esc(t("lock.ok"))}"`, icon("check"))}
       ${key(0, 'data-d="0"')}
       ${key("", `data-act="del" aria-label="${esc(t("lock.delete"))}"`, icon("back"))}
     </div>
@@ -43,7 +45,7 @@ function pad({ title, sub = "", len = 0, cancel = false, bio = false, forgot = f
   const done = new Promise(r => { settle = r; });
 
   function draw() {
-    const n = len || Math.max(PIN_MIN, pin.length);
+    const n = size() || Math.max(PIN_MIN, pin.length);
     dots.innerHTML = Array.from({ length: n }, (_, i) => `<i class="${i < pin.length ? "on" : ""}"></i>`).join("");
     dots.setAttribute("aria-label", t("lock.typed", { n: pin.length }));
     const waiting = until > Date.now();
@@ -87,11 +89,11 @@ function pad({ title, sub = "", len = 0, cancel = false, bio = false, forgot = f
   function press(act, digit) {
     if (closed) return;
     if (digit != null) {
-      if (busy || until > Date.now() || pin.length >= (len || PIN_MAX)) return;
+      if (busy || until > Date.now() || pin.length >= (size() || PIN_MAX)) return;
       pin += digit;
       if (!stateEl.classList.contains("bad") || pin.length === 1) state("");
       draw();
-      if (len && pin.length === len) send();
+      if (size() && pin.length === size()) send();
     } else if (act === "del") { pin = pin.slice(0, -1); draw(); }
     else if (act === "ok") { if (pin.length >= PIN_MIN && until <= Date.now()) send(); }
     else if (act === "bio") onBio?.();
@@ -112,7 +114,7 @@ function pad({ title, sub = "", len = 0, cancel = false, bio = false, forgot = f
     if (el.querySelector(".lock-ask")) return; // the "forgot" question has its own buttons
     if (/^\d$/.test(e.key)) press(null, e.key);
     else if (e.key === "Backspace") press("del");
-    else if (e.key === "Enter" && !len) press("ok");
+    else if (e.key === "Enter" && !size()) press("ok");
     else if (e.key === "Escape" && cancel) press("cancel");
     else if (e.key === "Tab") return;
     else if (e.key.length > 1 && !["Backspace", "Enter", "Escape"].includes(e.key)) return;
@@ -163,7 +165,7 @@ export function createLockUi({ lock, onForgot }) {
       if (ok) p.close();
     };
     const p = pad({
-      title: t("lock.title"), sub: t("lock.enter"), len: s.len, bio: s.bio, forgot: true, locked: true, waitMs: s.waitMs,
+      title: t("lock.title"), sub: t("lock.enter"), len: () => lock.state().len, bio: s.bio, forgot: true, locked: true, waitMs: s.waitMs,
       onPin: async pin => { const r = await lock.tryPin(pin); if (r.ok) { p.close(); return true; } return wrong(r); },
       onBio: tryBio,
       onForgot: () => {
@@ -178,7 +180,8 @@ export function createLockUi({ lock, onForgot }) {
           e.stopPropagation();
           if (v === "0") return ask.remove();
           for (const b of ask.querySelectorAll("button")) b.disabled = true;
-          try { await onForgot(); } finally { p.close(); }
+          // Closed only once the phone is unpaired and the lock gone: a failure leaves the app locked as it was.
+          try { await onForgot(); p.close(); } catch { ask.remove(); p.state(t("lock.forgotFailed"), true); }
         };
         p.el.querySelector(".lock-box").append(ask);
         ask.querySelector("[data-v='0']").focus();
@@ -196,7 +199,7 @@ export function createLockUi({ lock, onForgot }) {
     if (!s.set) return Promise.resolve(true);
     let asking = false;
     const p = pad({
-      title, sub: t("lock.enter"), len: s.len, bio: s.bio, cancel: true, waitMs: s.waitMs,
+      title, sub: t("lock.enter"), len: () => lock.state().len, bio: s.bio, cancel: true, waitMs: s.waitMs,
       onPin: async pin => { const r = await lock.tryPin(pin); if (r.ok) { p.close(true); return true; } return wrong(r); },
       onBio: async () => {
         if (asking) return;

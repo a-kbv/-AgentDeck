@@ -14,7 +14,7 @@ import { keystore, lock, deviceModel, nativeBiometric } from "./keystore.js";
 import { isIos, setupPhone } from "./phone.js";
 import { generateKeypair } from "../../src/mesh/noise.js";
 import { checkOffer, takeOffer, bytesText } from "./files.js";
-import { nativeFiles } from "./files-native.js";
+import { nativeFiles, closePreviews, openGate } from "./files-native.js";
 import { createLock } from "./lock.js";
 import { createLockUi } from "./lock-ui.js";
 import pkg from "../package.json";
@@ -429,7 +429,11 @@ async function relay() {
   link = createRelayProvider({
     keypair: { publicKey: fromHex(id.publicKey), privateKey: fromHex(id.privateKey) },
     peers: await keystore.getPeers(), name, version: pkg.version, meta: readMeta(),
-    onPeersChanged: list => { saving = saving.then(() => keystore.setPeers(list)).catch(e => { console.error("saving the peers failed", e); fail(e); }); },
+    onPeersChanged: list => {
+      const kept = saving.then(() => keystore.setPeers(list));
+      saving = kept.catch(e => { console.error("saving the peers failed", e); fail(e); });
+      return kept;
+    },
     onMetaChanged: writeMeta,
     log: line => console.log(`[mesh] ${line}`)
   });
@@ -492,12 +496,13 @@ function pause() {
 // forwarded port shows - a native view above this one - is put away.
 const appLock = createLock({
   read: () => keystore.getLock(), write: record => keystore.setLock(record),
-  biometric: nativeBiometric(() => ({ title: t("lock.title"), reason: t("lock.bioReason"), cancel: t("lock.usePin") }))
+  biometric: nativeBiometric(() => ({ title: t("lock.title"), reason: t("lock.bioReason"), cancel: t("lock.usePin") })),
+  recheck: () => cameBack()
 });
 const lockUi = createLockUi({
   lock: appLock,
-  // The PIN is forgotten: the lock goes, and with it everything it guarded - the phone is unpaired.
-  onForgot: async () => { await appLock.wipe(); await unpair(); }
+  // The PIN is forgotten: everything the lock guarded goes - the phone is unpaired - and only then the lock.
+  onForgot: async () => { await unpair(); await appLock.wipe(); }
 });
 ctx.appLock = appLock;
 ctx.lockUi = lockUi;
@@ -506,6 +511,7 @@ async function cameBack() {
   if (!appLock.back()) return;
   clearTimeout(wakeTimer);
   try { forwards?.hide(); } catch {}
+  closePreviews();
   $("#banner").hidden = true;
   await lockUi.unlock();
   wake();
@@ -539,8 +545,22 @@ async function boot() {
   // (on an iPhone: the background), and the page's visibility as well (a browser has only that; in the app it is the
   // second witness, should the first event not reach the page before the system freezes it). Both may come for one
   // absence: the first "away" starts the clock, the first "back" ends it. The Face ID sheet is no absence (lock.js).
-  App.addListener("pause", () => appLock.away()).catch(() => {});
-  App.addListener("resume", cameBack).catch(() => {});
+  // With a lock set, a file open in the system's viewer is closed as the app goes to the background: that view is
+  // above the page and would be there, readable, over the PIN pad. Only by the app's own pause - the page may be told
+  // it is hidden while that very viewer covers it, and closing it then would close it as it opens.
+  // A file still on its way then (a PDF over a slow link) would be shown by that viewer when it is here - over the
+  // pad, if the app was locked meanwhile: it waits for the app to be back and, where it is locked, open (openGate).
+  let gone = false;
+  const waiting = [];
+  openGate(async () => {
+    if (!appLock.state().set) return;
+    if (gone) await new Promise(done => waiting.push(done));
+    await lockUi.unlock();
+    // Open because the PIN was forgotten and the phone unpaired: that file is the last owner's, and is not shown.
+    if (!appLock.state().set) throw Object.assign(new Error("cancelled"), { code: "cancelled" });
+  });
+  App.addListener("pause", () => { gone = true; appLock.away(); if (appLock.state().set) closePreviews(); }).catch(() => {});
+  App.addListener("resume", () => { gone = false; cameBack(); for (const done of waiting.splice(0)) done(); }).catch(() => {});
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") cameBack(); else appLock.away(); });
   // Locked at start: nothing is read or dialled before the owner is there.
   if ((await appLock.load()).locked) await lockUi.unlock();

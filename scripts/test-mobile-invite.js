@@ -150,6 +150,20 @@ const entry = (inv, extra = {}) => ({ id: inv.id, k: pairCode.hexToKey(inv.key),
     const strangers = { ...fake, request: async (id, method, params) => ({ ...(await fake.request(id, method, params)), also: (params?.also || []).slice(0, 1) }) };
     const half = await makeInvite({ provider: strangers, relay: hex(1), ids: many.slice(1).map(n => n.id) });
     assert.deepEqual([half.later, half.skipped], [[`PC${MAX_NODES}`], [{ name: `PC${MAX_NODES + 1}`, code: "needsDesktop" }]]);
+    // Hosts first and more than a code holds: the desktop that can hand the rest on takes the last place.
+    const mixed = { ...fake, nodes: () => many.map((n, i) => (n.kind === "relay" || i === MAX_NODES + 2 ? n : { ...n, kind: "headless" })), request: async (id, m, p) => ({ ...(await fake.request(id, m, p)), kind: id === many[MAX_NODES + 2].id ? "desktop" : "host" }) };
+    const led = await makeInvite({ provider: mixed, relay: hex(1), ids: many.slice(1).map(n => n.id) });
+    assert.deepEqual([led.ok, led.included.length, led.included.at(-1), led.later, led.skipped], [true, MAX_NODES, `PC${MAX_NODES + 1}`, [`PC${MAX_NODES - 1}`, `PC${MAX_NODES}`], []]);
+    // A computer this phone dials directly is in the relay's way all the same, when the relay has a route to it.
+    const near = [many[0], { ...many[1], hub: true, address: "192.168.1.5", port: 7421, via: [] }];
+    assert.deepEqual(inviteWays(near).map(w => w.relay), [""]);
+    assert.deepEqual(inviteWays(near, [{ id: many[1].id, via: hex(1) }]).map(w => [w.relay, w.computers[0].ok]), [[hex(1), true], ["", true]]);
+    // Twelve long names: cut, so that the code stays one a camera reads (pair-code.js fit).
+    const named = { ...fake, nodes: () => many.map(n => ({ ...n, name: "Компютърът на бюрото в голямата стая ".repeat(2).slice(0, 60) })) };
+    const long = await makeInvite({ provider: { ...named, request: async (id, m, p) => ({ ...(await fake.request(id, m, p)), name: named.nodes()[0].name }) }, relay: hex(1), ids: many.slice(1).map(n => n.id) });
+    assert.equal(long.ok, true);
+    assert.ok(long.text.length <= pairCode.FIT_TEXT, `${long.text.length} characters`);
+    assert.ok(pairCode.decode(long.text).n.every(x => x.n.length > 0 && named.nodes()[0].name.startsWith(x.n)));
     const wrong = await makeInvite({ provider: { ...fake, request: async id => ({ ...(await fake.request(id)), id: hex(99) }) }, relay: hex(1), ids: [hex(2)] });
     assert.deepEqual([wrong.ok, wrong.code], [false, "invalidData"], "an answer that names another node is no invite");
 

@@ -24,6 +24,9 @@
 // scanner reads from a frame 1080 pixels a side (mobile/src/screens/scan.js) with more pixels a module than the six
 // of before had at 720. A code of six or fewer is the same text as before, so an app from before reads it; one of
 // more it refuses as no pairing code. The computers a code cannot carry are reached another way (grants.js).
+// The names are the only part whose length is the user's: fit() cuts them where the text would otherwise pass what a
+// code of 125 modules holds (FIT_TEXT) - a name in the code is only what the phone shows until the node itself says
+// its name, in its hello.
 //
 // An invite is named to the node by its tag (inviteTag): the node holds several and must know which one this pairing
 // proves - the code itself is never sent. The tag is a hash of 128 random bits, so it tells nothing about the code;
@@ -35,6 +38,8 @@ const { normCode } = require("./pair-proof");
 const PREFIX = "AGENTDECK-PAIR:2:";
 const MAX_TEXT = 4096;
 const MAX_NODES = 12;
+// What a QR code of version 27 (125 modules a side) holds in alphanumeric mode at level L.
+const FIT_TEXT = 2132;
 const ROUTE_TIMEOUT_MS = 20000;
 const ID = /^[0-9a-f]{64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/;
@@ -169,7 +174,7 @@ function bytesToInvite(bytes) {
 
 // ---------- the text ----------
 const hexBytes = hex => { const out = new Uint8Array(32); for (let i = 0; i < 32; i++) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16); return out; };
-function encode(payload) {
+function spell(payload) {
   const p = check(payload);
   const out = [p.r ? 1 : 0, p.n.length];
   const put = (...xs) => { for (const x of xs) for (const b of x) out.push(b); };
@@ -188,9 +193,34 @@ function encode(payload) {
     put([(x.t === "host" ? 1 : 0) | (x.a ? 2 : 0)]);
     if (x.a) address(x);
   }
-  const text = PREFIX + toBase32(Uint8Array.from(out));
+  return PREFIX + toBase32(Uint8Array.from(out));
+}
+function encode(payload) {
+  const text = spell(payload);
   if (text.length > MAX_TEXT) throw invalid("too long");
   return text;
+}
+// The payload with its names cut - all to the same number of bytes, the longest that will do, at a character's
+// end - so that its text is within FIT_TEXT; as it is when it is already. Addresses are not touched: where they
+// alone are too much (twelve long ones without a relay) the names go and encode decides.
+function fit(payload) {
+  if (spell(payload).length <= FIT_TEXT) return payload;
+  const cut = (s, max) => {
+    let out = "", n = 0;
+    for (const ch of typeof s === "string" ? s : "") {
+      n += utf8ToBytes(ch).length;
+      if (n > max) break;
+      out += ch;
+    }
+    return out;
+  };
+  const cutTo = max => ({ r: payload.r && { ...payload.r, n: cut(payload.r.n, max) }, n: payload.n.map(x => ({ ...x, n: cut(x.n, max) })) });
+  let lo = 0, hi = 240;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (spell(cutTo(mid)).length <= FIT_TEXT) lo = mid; else hi = mid - 1;
+  }
+  return cutTo(lo);
 }
 // text: what was scanned or pasted (case and white space do not matter). -> the payload ({ r, n } as above), or
 // throws an Error with code "invalidData".
@@ -305,4 +335,4 @@ async function pairAll(client, payload, { routeTimeoutMs = ROUTE_TIMEOUT_MS } = 
   return results;
 }
 
-module.exports = { PREFIX, MAX_NODES, encode, decode, check, pairAll, inviteTag, keyToHex, hexToKey };
+module.exports = { PREFIX, MAX_NODES, FIT_TEXT, encode, fit, decode, check, pairAll, inviteTag, keyToHex, hexToKey };

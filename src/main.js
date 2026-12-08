@@ -1094,10 +1094,11 @@ async function invitePhone({ relay = "", address = "", nodes: wanted = [] } = {}
     else skipped.push({ name: x.name, error: t("settings.phones.noHolder") });
   }
   try {
-    const text = pairCode.encode({
+    // fit: twelve long names would make a code the phone's camera cannot read.
+    const text = pairCode.encode(pairCode.fit({
       r: rel && { a: host, p: port, id: rel.id, k: pairCode.hexToKey(rel.key), c: rel.code, n: rel.name || r.name || "" },
       n: nodes.map(x => ({ id: x.id, k: pairCode.hexToKey(x.key), c: x.code, n: x.name || "", t: x.kind, ...(x.a ? { a: x.a, p: x.p } : {}) }))
-    });
+    }));
     return { ok: true, text, expires: Math.min(...[rel, ...nodes].filter(Boolean).map(x => x.expires)), included: nodes.map(x => x.name || x.id.slice(0, 8)), later: later.map(x => x.name), skipped };
   } catch (e) {
     return { ok: false, error: translated(e).message };

@@ -20,7 +20,7 @@
 //     a hub (dialled directly), "" / 0 for a node reached through a hub. Invalid entries are dropped.
 //   name, version: what the nodes are told about the phone (name at most 60 characters).
 //   onPeersChanged(peers): called with the whole list after every change (pairing, forgetting, a node that forgot the
-//     phone, a node's new name) - save it.
+//     phone, a node's new name) - save it. It may hand back a promise that says how the saving went.
 //   log(line): diagnostics (no secrets).
 //
 // client.id, client.key: the phone's node id and public key (hex).
@@ -123,7 +123,13 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
   name = String(name).slice(0, 60);
   for (const p of Array.isArray(initial) ? initial : []) { const c = cleanPeer(p); if (c && c.id !== selfId) peers.set(c.id, c); }
 
-  const saved = () => { try { onPeersChanged([...peers.values()].map(p => ({ ...p }))); } catch (e) { log(`saving the peers failed: ${e.message}`); } };
+  // lastSave: how the last saving went, where the caller says (onPeersChanged may hand back a promise) - takeOffers
+  // waits for it before a computer is told that the phone has what it was offered.
+  let lastSave = Promise.resolve();
+  const saved = () => {
+    try { lastSave = Promise.resolve(onPeersChanged([...peers.values()].map(p => ({ ...p })))); } catch (e) { lastSave = Promise.reject(e); }
+    lastSave.catch(e => log(`saving the peers failed: ${e?.message || e}`));
+  };
   const emitNodes = () => out.emit("nodes", nodes());
 
   // ---------- what is shown ----------
@@ -314,23 +320,43 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
   // says there is news ("peers.offer"), and only of a desktop - by the kind this phone kept when it paired, not by
   // what the node says of itself now: a relay or a host hands nobody on (no computer lets it), so its word that it
   // does is not taken. A computer with an older AgentDeck does not know the question.
-  const asking = new Set();
+  // News that comes while it is being asked is asked about once more: the answer on its way may be from before it.
+  // The computer drops an offer once the phone says it has that node, so the phone says so only of what it has
+  // saved: a node kept in memory whose saving failed (unkept) would be gone with the app's next start, and with the
+  // offer dropped nothing would bring it back. Such a node is offered again and saved again.
+  const asking = new Map(), unkept = new Set();
+  const have = () => [...peers.keys()].filter(k => !unkept.has(k));
   async function takeOffers(id) {
     const c = conns.get(id);
-    if (!c || peers.get(id)?.kind !== "desktop" || c.info.relayOnly || asking.has(id)) return;
-    asking.add(id);
+    if (!c || peers.get(id)?.kind !== "desktop" || c.info.relayOnly) return;
+    if (asking.has(id)) { asking.set(id, true); return; }
+    asking.set(id, false);
     try {
-      const offered = await c.link.call("peers.offers", { got: [...peers.keys()] }, { timeout: 10000 });
+      const offered = await c.link.call("peers.offers", { got: have() }, { timeout: 10000 });
       if (conns.get(id) !== c || !running) return;
+      let news = false;
       for (const x of Array.isArray(offered) ? offered.slice(0, 64) : []) {
         const p = cleanPeer({ ...x, address: "", port: 0, pairedAt: Date.now() });
-        if (!p || p.id === selfId || peers.has(p.id)) continue;
+        if (!p || p.id === selfId) continue;
+        if (peers.has(p.id)) { if (unkept.has(p.id)) news = true; continue; }
         log(`${p.name || p.id.slice(0, 8)} added on the word of ${c.info.name || id.slice(0, 8)}`);
-        try { keep(p); } catch {}
+        unkept.add(p.id);
+        try { keep(p); news = true; } catch { unkept.delete(p.id); }
+      }
+      if (news) {
+        const mine = [...unkept];
+        saved();
+        try { await lastSave; } catch { return; }
+        for (const k of mine) unkept.delete(k);
+        if (conns.get(id) !== c || !running) return;
       }
       // Said back, so that the computer need not keep what the phone has by now.
-      if (Array.isArray(offered) && offered.length) c.link.call("peers.offers", { got: [...peers.keys()] }, { timeout: 10000 }).catch(() => {});
-    } catch {} finally { asking.delete(id); }
+      if (Array.isArray(offered) && offered.length) c.link.call("peers.offers", { got: have() }, { timeout: 10000 }).catch(() => {});
+    } catch {} finally {
+      const again = asking.get(id);
+      asking.delete(id);
+      if (again && running) takeOffers(id);
+    }
   }
   const hello = () => ({ id: selfId, name, kind: "mobile", version, protocol: PROTOCOL, level: LEVEL, relay: 0, port: 0 });
   // A node's new name, from a hello on its link that is up (only the name: nothing else changes on a live link).

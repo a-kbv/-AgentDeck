@@ -29,7 +29,7 @@ export function render(el, ctx) {
   const kindIcon = k => icon(k === "headless" ? "server" : "computer");
 
   function choose() {
-    const ways = inviteWays(provider.nodes());
+    const ways = inviteWays(provider.nodes(), provider.routes?.() || []);
     if (relay === null || !ways.some(w => w.relay === relay)) relay = ways[0]?.relay ?? "";
     const way = ways.find(w => w.relay === relay);
     if (!way) {
@@ -98,7 +98,7 @@ export function render(el, ctx) {
       return;
     }
     if (act !== "make" || busy) return;
-    const way = inviteWays(provider.nodes()).find(w => w.relay === relay);
+    const way = inviteWays(provider.nodes(), provider.routes?.() || []).find(w => w.relay === relay);
     if (!way) return draw();
     // Whoever holds the phone could let a device of theirs in: with the app's lock set, it is asked for again.
     if (!await ctx.owner()) return;

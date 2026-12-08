@@ -564,7 +564,9 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   // refuses - this node may not control it - is given up.
   // Asked for while it runs (two computers back at once): it runs once more. What a linked computer did not answer
   // is tried again every GRANT_RETRY_MS, for as long as it stays linked.
+  // forgetting: the phones being forgotten everywhere right now (forgetPhone) - nobody is handed one of those.
   let carrying = false, carryAgain = false, carryTimer = null;
+  const forgetting = new Set();
   async function carryGrants() {
     if (!running || !grants) return;
     if (carrying) { carryAgain = true; return; }
@@ -574,6 +576,7 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
     try {
       for (const g of grants.pending()) {
         const phone = peers.get(g.phone);
+        if (forgetting.has(g.phone)) continue;
         if (!phone || phone.kind !== "mobile" || phone.key !== g.key) { grants.forgetPhone(g.phone); continue; }
         if (!peers.get(g.target)) { grants.forgetNode(g.target); continue; }
         if (!links.get(g.target)?.info) continue;
@@ -581,8 +584,11 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
           const r = await call(g.target, "peers.adopt", { id: g.phone, key: g.key, name: phone.name || g.name }, { timeout: 15000 });
           if (!r || r.id !== g.target || typeof r.key !== "string" || !ID.test(r.key)) throw new HostError("invalidData");
           // Forgotten while the computer was asked: it is told to forget the phone again.
-          if (peers.get(g.phone)?.key !== g.key) { call(g.target, "peers.revoke", { id: g.phone }, { timeout: 10000 }).catch(() => {}); continue; }
-          grants.done(g.phone, { id: r.id, key: r.key, name: typeof r.name === "string" ? r.name : "", kind: r.kind });
+          if (forgetting.has(g.phone) || peers.get(g.phone)?.key !== g.key) { call(g.target, "peers.revoke", { id: g.phone }, { timeout: 10000 }).catch(() => {}); continue; }
+          // What the computer is, is what this node paired it as (may it control this one: peers.js, fixed at
+          // pairing) - not what it says of itself now: the phone takes offers from desktops only (web-client.js),
+          // and a host must not become one by saying so.
+          grants.done(g.phone, { id: r.id, key: r.key, name: typeof r.name === "string" ? r.name : "", kind: peers.get(g.target)?.control === true ? "desktop" : "host" });
           log(`${peers.get(g.target)?.name || g.target.slice(0, 8)} now knows the phone ${phone.name || g.phone.slice(0, 8)}`);
           links.get(g.phone)?.link.notify("peers.offer", {});
         } catch (e) {
@@ -655,6 +661,13 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
   // own link, so the relays are asked settleMs after the computers answered, once that is through.
   async function forgetPhone(id, { settleMs = 1000, timeout = 10000 } = {}) {
     if (peers?.get(id)?.kind !== "mobile") return [];
+    // What was promised to it goes first, and nothing is carried out for it meanwhile: a computer that has just
+    // forgotten the phone must not be handed it again while the others are still being told.
+    forgetting.add(id);
+    grants?.forgetPhone(id);
+    try { return await forgetEverywhere(id, { settleMs, timeout }); } finally { forgetting.delete(id); }
+  }
+  async function forgetEverywhere(id, { settleMs, timeout }) {
     const still = [];
     const revoke = list => Promise.all(list.map(async n => {
       try {

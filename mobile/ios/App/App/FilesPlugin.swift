@@ -35,7 +35,8 @@ public class FilesPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "finish", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancel", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "canKeep", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "canKeep", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "closePreviews", returnType: CAPPluginReturnPromise)
     ]
 
     private static let maxWrite = 256 * 1024   // the bytes of one write()
@@ -256,6 +257,15 @@ public class FilesPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// The files QuickLook shows are put away: the app is locking, and that view is above the page's lock.
+    @objc func closePreviews(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            for shown in self.previews { shown.viewer?.dismiss(animated: false, completion: nil) }
+            self.previews.removeAll()
+            call.resolve()
+        }
+    }
+
     @objc func canKeep(_ call: CAPPluginCall) {
         call.resolve(["keep": true])
     }
@@ -324,6 +334,7 @@ public class FilesPlugin: CAPPlugin, CAPBridgedPlugin {
         let viewer = QLPreviewController()
         viewer.dataSource = source
         viewer.delegate = source
+        source.viewer = viewer
         FilesPlugin.top(root).present(viewer, animated: true, completion: nil)
         call.resolve()
     }
@@ -414,6 +425,7 @@ private final class FilesExport: NSObject, UIDocumentPickerDelegate, UIAdaptiveP
 private final class FilesPreview: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     let url: URL
     var onDismiss: (() -> Void)?
+    weak var viewer: QLPreviewController?
 
     init(url: URL) {
         self.url = url

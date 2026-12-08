@@ -33,7 +33,7 @@ const node = (name, { kind = "desktop", relayOnly = false, port = 0, grantTtlMs 
   if (!fs.existsSync(path.join(root, name, "node.json"))) fs.writeFileSync(path.join(root, name, "node.json"), JSON.stringify({ port }));
   return createLinks({ dir: path.join(root, name), defaultName: name, kind, version: "test", api: method => ({ answered: `${name}:${method}` }), relayOnly, discover: false, log: () => {}, grantTtlMs });
 };
-const phoneOf = (name, keypair = noise.generateKeypair()) => createWebClient({ WebSocket, keypair, name, version: "test" });
+const phoneOf = (name, keypair = noise.generateKeypair(), onPeersChanged = () => {}) => createWebClient({ WebSocket, keypair, name, version: "test", onPeersChanged });
 const entry = inv => ({ id: inv.id, k: pairCode.hexToKey(inv.key), c: inv.code, n: inv.name, t: inv.kind });
 const hexKey = kp => Buffer.from(kp.publicKey).toString("hex");
 // A phone's call just after a computer was restarted: its link may be the old one, closing under the call.
@@ -109,7 +109,9 @@ const grantsOf = name => { try { return JSON.parse(fs.readFileSync(path.join(roo
     assert.deepEqual((await phone.call(selfA.id, "pair.invite")).also, []);
     const text = pairCode.encode({ r: await (async () => { const { t: _t, ...x } = entry(await phone.call(selfR.id, "pair.invite", { also })); return { a: "127.0.0.1", p: rPort, ...x }; })(),
       n: [entry(await phone.call(selfA.id, "pair.invite", { also })), entry(await phone.call(selfB.id, "pair.invite", { also }))] });
-    const tablet = phoneOf("Tablet");
+    // The tablet's storage can be made to fail: what it could not save it must not say it has.
+    let tabletSaves = true;
+    const tablet = phoneOf("Tablet", undefined, () => (tabletSaves ? Promise.resolve() : Promise.reject(new Error("the storage is full"))));
     phones.push(tablet);
     tablet.start();
     assert.deepEqual((await pairCode.pairAll(tablet, text)).map(x => [x.name, x.ok]), [["R", true], ["A", true], ["B", true]]);
@@ -126,19 +128,27 @@ const grantsOf = name => { try { return JSON.parse(fs.readFileSync(path.join(roo
     all.push(a);
     await a.start();
     await wait(() => a.online(selfR.id) && a.online(selfB.id), "A is back");
+    tabletSaves = false;
     c = node("C", { port: cPort });
     all.push(c);
     await c.start();
     await wait(() => c.peers().get(tablet.id)?.kind === "mobile", "C took the tablet on a desktop's word");
     assert.equal(c.peers().get(tablet.id).key, tablet.key);
     await wait(() => tablet.online(selfC.id), "the tablet reached C by itself");
+    // It could not save C: the offer stays with the computers, to be made again.
+    await new Promise(done => setTimeout(done, 700));
+    assert.ok(grantsOf("A").offers.concat(grantsOf("B").offers).some(o => o.phone === tablet.id && o.node.id === selfC.id), "an offer the phone could not save is kept for it");
+    tabletSaves = true;
     assert.equal((await tablet.call(selfC.id, "sessions.list")).answered, "C:sessions.list", "and uses it");
     assert.equal(tablet.nodes().find(n => n.id === selfC.id).name, "C");
     await wait(() => !grantsOf("A").grants.length && !grantsOf("B").grants.length, "the grants are done");
     // A was restarted: the tablet links with it again on its own, and asks then.
     tablet.retryNow();
     await wait(() => tablet.online(selfA.id) && tablet.online(selfB.id), "the tablet linked with A again", 60000);
-    await wait(async () => (await tablet.call(selfA.id, "peers.offers", { got: tablet.peers().map(p => p.id) }).catch(() => [0])).length === 0 && !grantsOf("A").offers.length && !grantsOf("B").offers.length, "once the tablet has C the offers are done with");
+    // (B, whose offer the tablet could not save then, is asked again when it links next - here by hand.)
+    const got = () => ({ got: tablet.peers().map(p => p.id) });
+    await wait(async () => (await tablet.call(selfA.id, "peers.offers", got()).catch(() => [0])).length === 0 && (await tablet.call(selfB.id, "peers.offers", got()).catch(() => [0])).length === 0
+      && !grantsOf("A").offers.length && !grantsOf("B").offers.length, "once the tablet has C the offers are done with");
 
     // ---------- a computer over what a code holds: on, and reached at once ----------
     phone.retryNow();

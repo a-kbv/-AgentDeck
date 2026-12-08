@@ -720,6 +720,7 @@ export function render(el, ctx, p) {
     }
     if (!tap) return;
     e.preventDefault(); // no emulated click: the taps are handled here
+    picTaps++; // any tap: a picture still looked for after an earlier one is not opened (openPicture)
     if (sel) { clearSel(); lastTap = null; return; } // a tap beside the selection puts it away
     if (lastTap && Date.now() - lastTap.t < DOUBLE_MS && Math.hypot(at.x - lastTap.x, at.y - lastTap.y) < 40) {
       clearTimeout(tapTimer);
@@ -767,13 +768,13 @@ export function render(el, ctx, p) {
   // path is seldom whole, so the lines around it say where else to look and that computer is asked which of the few
   // paths is a file (term-pictures.js, as the desktop's click does). The answer may take long and the user goes on
   // meanwhile: it opens only over the terminal as it was asked from - no other tap since, no sheet come up.
-  let picAsk = 0, picViewer = null, remote = null;
+  let picAsk = 0, picTaps = 0, picViewer = null, remote = null;
   const remoteFiles = () => (remote ||= createRemoteFiles({ provider: store.provider, node: p.node, plugin: nativeFiles(), whenOnline: ms => store.whenOnline(p.node, ms) }));
   async function openPicture(hit) {
     if (closed || picViewer) return;
     if (!handle?.online) return ctx.toast(errorText("offline"));
-    const my = ++picAsk, name = baseName(hit.path);
-    const stale = () => closed || my !== picAsk || Boolean(document.querySelector(".sheet-backdrop"));
+    const my = ++picAsk, taps = picTaps, name = baseName(hit.path);
+    const stale = () => closed || my !== picAsk || taps !== picTaps || Boolean(document.querySelector(".sheet-backdrop"));
     if (!sending) busy(t("term.pictureLooking", { name }));
     try {
       const found = await locate(candidates(hit, store.tab(p.node, p.term)?.cwd || sessionOf()?.cwd || ""), path => remoteFiles().stat(path), stale);

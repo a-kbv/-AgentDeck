@@ -134,7 +134,8 @@ async function main() {
       assert.equal(await visible("#app"), true, "setting the PIN does not lock the app");
       await toastGone();
       const kept = await page.eval("localStorage.getItem('agentdeck.dev-insecure-keystore.lock')");
-      assert.ok(kept && !kept.includes("4821"), "a record is kept, and it holds no PIN");
+      // Not "the text holds no 4821": the salt and the hash are random hex, which has those digits now and then.
+      assert.ok(kept && /^[0-9a-f]{64}$/.test(JSON.parse(kept).hash) && !Object.values(JSON.parse(kept)).includes("4821"), "a record is kept, and it holds no PIN");
       assert.equal(await page.eval("document.querySelector('.lock-settings [data-act=bio]').disabled"), true, "no fingerprint in a browser: the row is off");
       await shot("lock-live-settings-on.png");
 

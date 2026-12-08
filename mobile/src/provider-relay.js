@@ -43,8 +43,11 @@ export function createRelayProvider({ WebSocket = globalThis.WebSocket, keypair,
     WebSocket, keypair, peers: peers.map(p => ({ ...p })), name, version, log,
     onPeersChanged: list => {
       for (const id of Object.keys(info)) if (!list.some(p => p.id === id)) delete info[id];
-      try { onPeersChanged(list); } catch {}
+      // How the saving went is handed on (web-client.js waits for it before it says a computer's offer is taken).
+      let kept;
+      try { kept = onPeersChanged(list); } catch (e) { kept = Promise.reject(e); kept.catch(() => {}); }
       try { onMetaChanged({ ...info }); } catch {}
+      return kept;
     }
   });
   client.on("nodes", list => {

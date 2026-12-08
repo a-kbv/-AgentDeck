@@ -30,7 +30,8 @@ export function listOf(answer, error = null) {
   return { state: "", images: r.images };
 }
 // Two lists that would be drawn the same: nothing is drawn again, and what is shown stays where it was scrolled to.
-export const sigOf = list => `${list.state}|${list.images.length}|${list.images.map(i => `${i.key || i.path}@${i.at}`).join(",")}`;
+// The name and the path are part of it: a pasted picture gets them later, under the same key and time.
+export const sigOf = list => `${list.state}|${list.images.length}|${list.images.map(i => JSON.stringify([i.key || "", i.path || "", i.name || "", i.at])).join(",")}`;
 // Whether a picture's thumbnail is asked for by itself.
 export const thumbByItself = img => Boolean(img.key) && img.bytes > 0 && img.bytes <= THUMB_MAX_BYTES;
 

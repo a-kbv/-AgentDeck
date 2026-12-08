@@ -17,14 +17,16 @@ const label = n => n.name || n.id.slice(0, 8);
 // "directly" (relay "") when a computer is dialled at its own address. why (when not ok): "offline", or "needsRelay"
 // (not reached that way). later: a computer that is off but can be chosen all the same - through a relay the new
 // device reaches it once it is on (makeInvite: later). A way with no computer that could be included is left out.
-export function inviteWays(nodes) {
+// routes: what the connected relays can reach (provider.routes(): [{ id, via }]) - a computer this phone happens to
+// dial directly is still reached through the relay by the new device.
+export function inviteWays(nodes, routes = []) {
   const computers = nodes.filter(n => n.kind !== "relay");
   const row = (n, reached, relay) => {
     const on = n.status === "online";
     return { id: n.id, name: label(n), kind: n.kind, ok: on && reached, why: !on ? "offline" : reached ? "" : "needsRelay", later: !on && relay };
   };
   const ways = nodes.filter(n => n.kind === "relay" && n.hub && n.status === "online")
-    .map(r => ({ relay: r.id, name: label(r), computers: computers.map(n => row(n, n.via.includes(r.id), true)) }));
+    .map(r => ({ relay: r.id, name: label(r), computers: computers.map(n => row(n, n.via.includes(r.id) || routes.some(x => x.id === n.id && x.via === r.id), true)) }));
   ways.push({ relay: "", name: "", computers: computers.map(n => row(n, Boolean(n.hub && n.address && n.port), false)) });
   return ways.filter(w => w.computers.some(c => c.ok));
 }
@@ -49,16 +51,23 @@ function checked(x, id) {
 // does; "tooMany" without a relay).
 export async function makeInvite({ provider, relay = "", ids = [], timeout = 10000 }) {
   const nodes = provider.nodes();
-  const way = inviteWays(nodes).find(w => w.relay === relay);
+  const way = inviteWays(nodes, provider.routes?.() || []).find(w => w.relay === relay);
   const hub = relay ? nodes.find(n => n.id === relay) : null;
   if (!way || (relay && !hub)) return { ok: false, code: "offline", name: hub ? label(hub) : "", skipped: [] };
   const skipped = [], entries = [];
   const all = [...new Set(ids)].map(id => way.computers.find(c => c.id === id)).filter(Boolean);
-  const wanted = all.filter(c => c.ok).slice(0, MAX_NODES);
+  // Who of them can hand the new device on: a desktop (a host controls no computer) that is not behind this app.
+  const hands = c => { const n = nodes.find(y => y.id === c.id); return n.kind === "desktop" && !n.outdated; };
+  // Up to what a code holds, in the order asked for - but with more than that, one that can hand the rest on is
+  // among them (the last place is its, when none of the first ones can).
+  const on = all.filter(c => c.ok), wanted = on.slice(0, MAX_NODES);
+  if (hub && on.length > MAX_NODES && !wanted.some(hands)) {
+    const d = on.slice(MAX_NODES).find(hands);
+    if (d) wanted[MAX_NODES - 1] = d;
+  }
   const rest = all.filter(c => !wanted.includes(c) && (c.ok || c.later));
   for (const c of all) if (!c.ok && !c.later) skipped.push({ name: c.name, code: c.why });
-  // Who of the code can hand the new device on: a desktop (a host controls no computer) that is not behind this app.
-  const holder = wanted.some(c => { const n = nodes.find(y => y.id === c.id); return n.kind === "desktop" && !n.outdated; });
+  const holder = wanted.some(hands);
   const later = hub && holder ? rest : [];
   if (!later.length) for (const c of rest) skipped.push({ name: c.name, code: !hub ? (c.ok ? "tooMany" : "offline") : "needsDesktop" });
   const also = later.map(c => c.id);
@@ -86,10 +95,11 @@ export async function makeInvite({ provider, relay = "", ids = [], timeout = 100
     else skipped.push({ name: c.name, code: "needsDesktop" });
   }
   try {
-    const text = pairCode.encode({
+    // fit: twelve long names would make a code the other device's camera cannot read.
+    const text = pairCode.encode(pairCode.fit({
       r: rel && { a: hub.address, p: hub.port, id: rel.id, k: pairCode.hexToKey(rel.key), c: rel.code, n: rel.name || label(hub) },
       n: list.map(({ expires, also: _also, ...x }) => x)
-    });
+    }));
     return { ok: true, text, expires: Math.min(...[rel, ...list].filter(Boolean).map(x => x.expires)), included: list.map(x => x.n || x.id.slice(0, 8)), later: later.map(c => c.name), skipped };
   } catch (e) {
     return { ok: false, code: e?.code || "failed", name: "", skipped };

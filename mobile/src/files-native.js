@@ -15,10 +15,22 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 
 const Files = registerPlugin("Files");
+// What the system's viewer shows of the app's files is put away (iOS: it is a view above the page, which the app's
+// lock cannot cover - main.js). A native part without the call, or with nothing to close, is as good.
+export const closePreviews = () => {
+  if (!Capacitor.isNativePlatform?.() || Capacitor.getPlatform?.() !== "ios" || !Capacitor.isPluginAvailable?.("Files")) return;
+  Promise.resolve().then(() => Files.closePreviews()).catch(() => {});
+};
+// openGate(wait): before the system's viewer is asked for, wait() is awaited (main.js: the app is in front and not
+// locked) - a file whose bytes came while the app was away or locked is not shown over the lock. files.js asks
+// through `ready`, and looks at its Stop again afterwards: what was given up meanwhile is not shown at all.
+let gate = null;
+export const openGate = wait => { gate = wait; };
 const native = {
   begin: args => Files.begin(args),
   write: args => Files.write(args),
   finish: args => Files.finish(args),
+  ready: async () => { if (gate) await gate(); },
   open: args => Files.open(args),
   cancel: args => Files.cancel(args),
   noKeep: ""

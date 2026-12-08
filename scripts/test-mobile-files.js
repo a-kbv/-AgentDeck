@@ -647,6 +647,27 @@ async function partsIn(dir) {
       assert.equal(unopened.state, "cancelled", "a file no viewer took is cancelled");
       assert.equal(fs.existsSync(unopened.path), false, "and is not left in the phone's temporary folder");
       assert.equal(plugin.opened.length, 1);
+      // The plugin is not ready to show a file yet (the app is locked): the viewer waits for it, and a file given up
+      // meanwhile is not shown at all, nor left behind.
+      plugin.failOpen = "";
+      const order = [];
+      let letIn;
+      plugin.ready = () => new Promise(done => { order.push("asked"); letIn = done; });
+      const giveUp = new AbortController();
+      const held = files.openFile(at("doc.pdf"), "held.pdf", { signal: giveUp.signal });
+      held.catch(() => {});
+      while (!letIn) await new Promise(done => setTimeout(done, 10));
+      assert.equal(plugin.opened.length, 1, "nothing is shown before the plugin is ready");
+      giveUp.abort();
+      letIn();
+      await assert.rejects(held, code("cancelled"));
+      assert.equal(plugin.opened.length, 1, "a file given up while that was waited for is not shown");
+      assert.equal([...plugin.files.values()].find(f => f.path.endsWith("held.pdf")).state, "cancelled");
+      plugin.ready = async () => { order.push("ready"); };
+      await files.openFile(at("doc.pdf"), "doc.pdf");
+      assert.equal(plugin.opened.length, 2);
+      plugin.opened.pop();
+      delete plugin.ready;
       console.log("ok: text, markdown and a picture looked at; the cap holds; a PDF opened through the plugin");
 
       // ---------- without the plugin ----------
