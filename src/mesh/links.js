@@ -580,11 +580,13 @@ function createLinks({ dir, defaultName, kind, version, api, log = () => {}, dis
         if (!phone || phone.kind !== "mobile" || phone.key !== g.key) { grants.forgetPhone(g.phone); continue; }
         if (!peers.get(g.target)) { grants.forgetNode(g.target); continue; }
         if (!links.get(g.target)?.info) continue;
+        // Taken back while the ones before it were carried out (the phone's user forgot that computer: peers.offers).
+        if (!grants.has(g.phone, g.target)) continue;
         try {
           const r = await call(g.target, "peers.adopt", { id: g.phone, key: g.key, name: phone.name || g.name }, { timeout: 15000 });
           if (!r || r.id !== g.target || typeof r.key !== "string" || !ID.test(r.key)) throw new HostError("invalidData");
-          // Forgotten while the computer was asked: it is told to forget the phone again.
-          if (forgetting.has(g.phone) || peers.get(g.phone)?.key !== g.key) { call(g.target, "peers.revoke", { id: g.phone }, { timeout: 10000 }).catch(() => {}); continue; }
+          // Forgotten, or the grant taken back, while the computer was asked: it is told to forget the phone again.
+          if (forgetting.has(g.phone) || peers.get(g.phone)?.key !== g.key || !grants.has(g.phone, g.target)) { call(g.target, "peers.revoke", { id: g.phone }, { timeout: 10000 }).catch(() => {}); continue; }
           // What the computer is, is what this node paired it as (may it control this one: peers.js, fixed at
           // pairing) - not what it says of itself now: the phone takes offers from desktops only (web-client.js),
           // and a host must not become one by saying so.

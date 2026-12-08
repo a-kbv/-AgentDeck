@@ -258,6 +258,14 @@ const grantsOf = name => { try { return JSON.parse(fs.readFileSync(path.join(roo
     const store = createGrants({ dir, now: () => clock, ttlMs: 500 });
     store.add({ id: "1".repeat(64), key: "2".repeat(64), name: "P" }, ["3".repeat(64), "3".repeat(64), "1".repeat(64), "bad"]);
     assert.deepEqual(store.pending().map(g => g.target), ["3".repeat(64)], "once, never the phone itself, nothing that is no id");
+    // A computer the phone's user forgot: what is promised of it goes, another phone's promise and another computer's stay.
+    store.add({ id: "1".repeat(64), key: "2".repeat(64), name: "P" }, ["5".repeat(64)]);
+    store.add({ id: "6".repeat(64), key: "7".repeat(64), name: "Q" }, ["5".repeat(64)]);
+    assert.equal(store.has("1".repeat(64), "5".repeat(64)), true);
+    assert.deepEqual(store.offers("1".repeat(64), [], ["5".repeat(64)]), []);
+    assert.deepEqual([store.has("1".repeat(64), "5".repeat(64)), store.has("1".repeat(64), "3".repeat(64)), store.has("6".repeat(64), "5".repeat(64))], [false, true, true]);
+    store.offers("6".repeat(64), [], ["5".repeat(64)]);
+    assert.deepEqual(store.pending().map(g => g.target), ["3".repeat(64)]);
     store.done("1".repeat(64), { id: "3".repeat(64), key: "4".repeat(64), name: "C", kind: "desktop" });
     assert.deepEqual([store.pending(), store.offers("1".repeat(64))], [[], [{ id: "3".repeat(64), key: "4".repeat(64), name: "C", kind: "desktop" }]]);
     assert.deepEqual(createGrants({ dir, now: () => clock }).offers("1".repeat(64)).length, 1, "read again from the file");

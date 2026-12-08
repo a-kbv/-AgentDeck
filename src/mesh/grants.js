@@ -50,6 +50,8 @@ function createGrants({ dir, now = Date.now, ttlMs = GRANT_TTL_MS }) {
       while (grants.length > MAX_GRANTS) grants.shift();
       changed();
     },
+    // Is the phone still meant to reach that computer (a grant may go while it is being carried out).
+    has(phone, target) { return grants.some(g => g.phone === phone && g.target === target && g.expires > now()); },
     // The grants waiting for the computer `target` (all of them when omitted).
     pending(target) {
       if (prune()) save();
