@@ -18,7 +18,8 @@ import UIKit
 /// And Face ID / Touch ID for the app's lock (docs/MOBILE.md 17; the lock itself, with its PIN, is the page's:
 /// mobile/src/lock.js), as on Android:
 /// biometry() -> { available, kind: "face" | "fingerprint" | "", reason: "" | "notEnrolled" | "none" }
-/// authenticate({ reason, cancel }) -> {} once the owner is recognised; refused with "cancelled" (the user chose the
+/// authenticate({ reason, cancel }) -> { state } once the owner is recognised (state: the iPhone's name for the set
+///   of fingers / faces it has, which the page keeps and compares - lock.js); refused with "cancelled" (the user chose the
 ///   PIN or put the sheet away), "lockedOut", "unavailable" or "failed".
 /// Biometrics only (no fall back to the iPhone's passcode: the app's PIN is the other way, and a child handed the
 /// device may know its passcode). The Keychain items do not depend on it: the lock is a gate, not a second key.
@@ -140,7 +141,14 @@ public class SecureStorePlugin: CAPPlugin, CAPBridgedPlugin {
         let text = call.getString("reason") ?? ""
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: text.isEmpty ? "AgentDeck" : text) { passed, failure in
             if passed {
-                call.resolve()
+                // Which fingers / faces the iPhone has now, as it names them: the page keeps this from the moment the
+                // shortcut was turned on and compares (mobile/src/lock.js) - a finger or face added since, by whoever
+                // knows the iPhone's passcode, is another set and opens nothing. No name, no pass.
+                guard let set = context.evaluatedPolicyDomainState, !set.isEmpty else {
+                    call.reject("the iPhone did not say which fingers or faces it has", "unavailable")
+                    return
+                }
+                call.resolve(["state": set.base64EncodedString()])
                 return
             }
             let code = (failure as NSError?)?.code

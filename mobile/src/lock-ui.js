@@ -151,6 +151,10 @@ export function createLockUi({ lock, onForgot }) {
   let unlocking = null;
   const wrong = r => ({ error: r.waitMs > 0 ? "" : r.left > 0 ? t("lock.wrongLeft", { n: r.left }) : t("lock.wrong"), waitMs: r.waitMs });
 
+  // The fingerprint / face was on when the pad came up and is off now: the device has other fingers / faces than it
+  // was turned on with (lock.js). Said, so that the key that no longer answers is no riddle.
+  const changed = p => { if (p.el.querySelector("[data-act='bio']") && lock.state().set && !lock.state().bio) p.state(t("lock.bioChanged"), true); };
+
   // The locked app: resolves once it is open (the right PIN, the fingerprint / face, or the wipe after "Forgot").
   function unlock() {
     if (unlocking) return unlocking;
@@ -163,6 +167,7 @@ export function createLockUi({ lock, onForgot }) {
       const ok = await lock.tryBiometric();
       asking = false;
       if (ok) p.close();
+      else changed(p);
     };
     const p = pad({
       title: t("lock.title"), sub: t("lock.enter"), len: () => lock.state().len, bio: s.bio, forgot: true, locked: true, waitMs: s.waitMs,
@@ -207,6 +212,7 @@ export function createLockUi({ lock, onForgot }) {
         const ok = await lock.biometric();
         asking = false;
         if (ok) p.close(true);
+        else changed(p);
       },
       onCancel: () => p.close(false)
     });

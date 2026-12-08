@@ -6,9 +6,11 @@
 // runs, and a short PIN would not hold against someone who can read the app's files anyway. What it keeps out is a
 // person holding the unlocked device.
 //
-// Kept (keystore.js "lock", in the secure storage): { v: 1, salt, hash, iter, len, bio, after, fails, until }
+// Kept (keystore.js "lock", in the secure storage): { v: 1, salt, hash, iter, len, bio, bioState, after, fails, until }
 //   salt, hash: hex - PBKDF2-SHA256 of the PIN; len: the PIN's length (the pad sends it when that many are typed)
-//   bio: is the fingerprint / face allowed to unlock; after: ms the app may be away before it locks (0: at once,
+//   bio: is the fingerprint / face allowed to unlock; bioState: which fingerprints / faces that was said of - what
+//   the device called its set of them when it was turned on. Another set (someone who knows the device's own code
+//   added a finger) opens nothing: it is turned off, and the PIN turns it on again. after: ms the app may be away before it locks (0: at once,
 //   the default)
 //   fails: wrong PINs in a row; until: ms - no PIN is taken before this (kept, so that restarting the app does not
 //   give new tries)
@@ -36,8 +38,10 @@ function valid(x) {
   if (!x || typeof x !== "object" || x.v !== 1) return null;
   if (!/^[0-9a-f]{32}$/.test(x.salt) || !/^[0-9a-f]{64}$/.test(x.hash)) return null;
   if (!Number.isInteger(x.iter) || x.iter < 1 || !Number.isInteger(x.len) || x.len < PIN_MIN || x.len > PIN_MAX) return null;
+  // "On" with no set it was said of (a record from before sets were kept) is off: nothing says whose fingers those are.
+  const bioState = typeof x.bioState === "string" ? x.bioState.slice(0, 512) : "";
   return {
-    v: 1, salt: x.salt, hash: x.hash, iter: x.iter, len: x.len, bio: x.bio === true,
+    v: 1, salt: x.salt, hash: x.hash, iter: x.iter, len: x.len, bio: x.bio === true && bioState !== "", bioState,
     after: GRACES.includes(x.after) ? x.after : GRACE,
     fails: Number.isInteger(x.fails) && x.fails > 0 ? x.fails : 0, until: Number.isFinite(x.until) && x.until > 0 ? x.until : 0
   };
@@ -45,7 +49,9 @@ function valid(x) {
 
 // createLock({ read, write, biometric, now, iterations, random })
 //   read() -> the kept record or null; write(record | null)
-//   biometric: null, or { available() -> { available, kind, reason }, authenticate() -> true | false }
+//   biometric: null, or { available() -> { available, kind, reason }, authenticate({ bind }) -> the device's name for
+//     its set of fingerprints / faces once the owner passed ("" or a rejection: not passed; a rejection with the code
+//     "changed": the set is not the one it was bound to). bind: this set is the one from now on (turning it on). }
 //   recheck(): asked for when a prompt that failed hid the app's return from an absence - the caller looks at back()
 //   again, as it does when the app comes back (main.js cameBack)
 export function createLock({ read, write, biometric = null, now = Date.now, iterations = ITERATIONS, random = n => crypto.getRandomValues(new Uint8Array(n)), recheck = () => {} }) {
@@ -59,6 +65,31 @@ export function createLock({ read, write, biometric = null, now = Date.now, iter
   // A change is one only once it is kept: what could not be written is taken back here too (undo), or the app would
   // go on with a lock, or without one, that the next start does not know of.
   const commit = async undo => { try { await save(); } catch (e) { undo(); throw e; } };
+
+  // The device's prompt: -> its name for the set of fingerprints / faces once the owner passed, "" when not, null
+  // when the device says the set is not the one it was bound to. While it is up the app may be told it went away (an
+  // iPhone's Face ID sheet does that): away() and back() only note it meanwhile. The owner passed: there was no
+  // absence. Not passed (cancelled - also by the system, when the app really was left with the prompt up): what was
+  // noted counts as the absence it may have been.
+  async function ask({ bind = false } = {}) {
+    if (!biometric) return "";
+    prompting++;
+    let set = "";
+    try {
+      const got = await biometric.authenticate({ bind });
+      set = typeof got === "string" ? got : "";
+    } catch (e) { if (e?.code === "changed") set = null; } finally { prompting--; }
+    if (!prompting) {
+      const left = promptAway, returned = promptBack;
+      promptAway = 0;
+      promptBack = false;
+      if (!set && left) {
+        if (!awayAt) awayAt = left;
+        if (returned) Promise.resolve().then(recheck).catch(() => {});
+      }
+    }
+    return set;
+  }
 
   return {
     state,
@@ -74,7 +105,7 @@ export function createLock({ read, write, biometric = null, now = Date.now, iter
       if (locked) throw failure("locked");
       if (!validPin(pin)) throw failure("badPin");
       const salt = toHex(random(16));
-      const old = rec, next = { v: 1, bio: false, after: GRACE, ...rec, salt, hash: await digest(pin, salt, iterations), iter: iterations, len: pin.length, fails: 0, until: 0 };
+      const old = rec, next = { v: 1, bio: false, bioState: "", after: GRACE, ...rec, salt, hash: await digest(pin, salt, iterations), iter: iterations, len: pin.length, fails: 0, until: 0 };
       rec = next;
       await commit(() => { if (rec === next) rec = old; });
     },
@@ -103,14 +134,18 @@ export function createLock({ read, write, biometric = null, now = Date.now, iter
     // Turning the fingerprint / face on asks for it once, so that it is known to work before the PIN is left untyped.
     async setBio(on) {
       open();
+      let set = "";
       if (on) {
         const a = biometric ? await biometric.available().catch(() => null) : null;
         if (!a?.available) throw failure("noBiometric");
-        if (!await this.biometric()) return false;
+        set = await ask({ bind: true });
+        if (!set) return false;
+        open(); // locked, or the lock removed, while the prompt was up
       }
-      const mine = rec, old = rec.bio;
+      const mine = rec, old = [rec.bio, rec.bioState];
       rec.bio = Boolean(on);
-      await commit(() => { mine.bio = old; });
+      rec.bioState = set;
+      await commit(() => { [mine.bio, mine.bioState] = old; });
       return true;
     },
     // What the device has: { available, kind: "face" | "fingerprint" | "", reason: "" | "notEnrolled" | "none" | ... }.
@@ -119,25 +154,21 @@ export function createLock({ read, write, biometric = null, now = Date.now, iter
       if (!biometric) return none;
       try { return { ...none, reason: "", ...(await biometric.available()) }; } catch { return none; }
     },
-    // The device's prompt, whatever `bio` says (setBio's check): -> did the owner pass. While it is up the app may be
-    // told it went away (an iPhone's Face ID sheet does that): away() and back() only note it meanwhile. The owner
-    // passed: there was no absence. Not passed (cancelled - also by the system, when the app really was left with
-    // the prompt up): what was noted counts as the absence it may have been.
+    // The owner's fingerprint / face, where it is turned on: -> did the owner pass - one of the fingers / faces it
+    // was turned on with. The device has another set of them by now: it is no pass, and it is turned off (the PIN
+    // turns it on again), or whoever knows the device's own code would add a finger and be let in.
     async biometric() {
-      if (!biometric) return false;
-      prompting++;
-      let ok = false;
-      try { ok = (await biometric.authenticate()) === true; } catch {} finally { prompting--; }
-      if (!prompting) {
-        const left = promptAway, returned = promptBack;
-        promptAway = 0;
-        promptBack = false;
-        if (!ok && left) {
-          if (!awayAt) awayAt = left;
-          if (returned) Promise.resolve().then(recheck).catch(() => {});
-        }
+      const mine = rec;
+      if (!mine?.bio) return false;
+      const set = await ask();
+      if (rec !== mine || !mine.bio) return false;
+      if (set && set === mine.bioState) return true;
+      if (set || set === null) {
+        mine.bio = false;
+        mine.bioState = "";
+        await save().catch(() => {});
       }
-      return ok;
+      return false;
     },
     // Unlocking with the fingerprint / face, where it is turned on.
     async tryBiometric() {
