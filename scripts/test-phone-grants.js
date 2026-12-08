@@ -33,7 +33,7 @@ const node = (name, { kind = "desktop", relayOnly = false, port = 0, grantTtlMs 
   if (!fs.existsSync(path.join(root, name, "node.json"))) fs.writeFileSync(path.join(root, name, "node.json"), JSON.stringify({ port }));
   return createLinks({ dir: path.join(root, name), defaultName: name, kind, version: "test", api: method => ({ answered: `${name}:${method}` }), relayOnly, discover: false, log: () => {}, grantTtlMs });
 };
-const phoneOf = (name, keypair = noise.generateKeypair(), onPeersChanged = () => {}) => createWebClient({ WebSocket, keypair, name, version: "test", onPeersChanged });
+const phoneOf = (name, keypair = noise.generateKeypair(), onPeersChanged = () => {}, more = {}) => createWebClient({ WebSocket, keypair, name, version: "test", onPeersChanged, ...more });
 const entry = inv => ({ id: inv.id, k: pairCode.hexToKey(inv.key), c: inv.code, n: inv.name, t: inv.kind });
 const hexKey = kp => Buffer.from(kp.publicKey).toString("hex");
 // A phone's call just after a computer was restarted: its link may be the old one, closing under the call.
@@ -178,6 +178,34 @@ const grantsOf = name => { try { return JSON.parse(fs.readFileSync(path.join(roo
     phone.retryNow();
     await wait(() => phone.online(selfA.id) && phone.online(selfC.id), "the first phone linked again");
 
+    // ---------- a computer the user forgot on the phone is not brought back by another's promise ----------
+    const fickleKeys = noise.generateKeypair();
+    let fickleKept = [], fickleRefused = [];
+    const fickleOf = () => phoneOf("Fickle", fickleKeys, list => { fickleKept = list; }, { peers: fickleKept, refused: fickleRefused, onRefusedChanged: list => { fickleRefused = list; } });
+    let fickle = fickleOf();
+    phones.push(fickle);
+    fickle.start();
+    const codeWithD = async () => pairCode.encode({ r: await relayNode(), n: [entry(await soon(phone, selfA.id, "pair.invite", { also: [selfD.id] }))] });
+    await pairCode.pairAll(fickle, await codeWithD());
+    await wait(() => fickle.online(selfD.id), "D, which was not in the code, reached");
+    fickle.forget(selfD.id, { refuse: true });
+    assert.equal(fickle.peers().some(p => p.id === selfD.id), false);
+    assert.deepEqual(fickleRefused.map(r => r.id), [selfD.id], "what was forgotten is kept, to be refused later");
+    // Restarted, and promised D again by a computer that knows nothing of the Forget.
+    await fickle.stop();
+    fickle = fickleOf();
+    phones.push(fickle);
+    fickle.start();
+    await pairCode.pairAll(fickle, await codeWithD());
+    await wait(() => fickle.online(selfA.id), "it linked with A again");
+    await sleep(1500);
+    assert.equal(fickle.peers().some(p => p.id === selfD.id), false, "a forgotten computer is not taken back on another's word");
+    await wait(() => !grantsOf("A").grants.some(g => g.phone === fickle.id) && !grantsOf("A").offers.some(o => o.phone === fickle.id), "and what was held for it there is dropped");
+    // Paired with by its own code, it is the user's choice again.
+    await fickle.pairVia(selfD.id, (await a.call(selfD.id, "pair.invite")).code, { invite: true });
+    assert.deepEqual(fickleRefused, []);
+    await wait(() => fickle.online(selfD.id), "paired again by a code, it is back");
+
     // ---------- forgotten before the computer is back: not brought to it ----------
     await d.stop();
     await wait(() => !a.online(selfD.id), "D is off");
@@ -230,6 +258,14 @@ const grantsOf = name => { try { return JSON.parse(fs.readFileSync(path.join(roo
     const store = createGrants({ dir, now: () => clock, ttlMs: 500 });
     store.add({ id: "1".repeat(64), key: "2".repeat(64), name: "P" }, ["3".repeat(64), "3".repeat(64), "1".repeat(64), "bad"]);
     assert.deepEqual(store.pending().map(g => g.target), ["3".repeat(64)], "once, never the phone itself, nothing that is no id");
+    // A computer the phone's user forgot: what is promised of it goes, another phone's promise and another computer's stay.
+    store.add({ id: "1".repeat(64), key: "2".repeat(64), name: "P" }, ["5".repeat(64)]);
+    store.add({ id: "6".repeat(64), key: "7".repeat(64), name: "Q" }, ["5".repeat(64)]);
+    assert.equal(store.has("1".repeat(64), "5".repeat(64)), true);
+    assert.deepEqual(store.offers("1".repeat(64), [], ["5".repeat(64)]), []);
+    assert.deepEqual([store.has("1".repeat(64), "5".repeat(64)), store.has("1".repeat(64), "3".repeat(64)), store.has("6".repeat(64), "5".repeat(64))], [false, true, true]);
+    store.offers("6".repeat(64), [], ["5".repeat(64)]);
+    assert.deepEqual(store.pending().map(g => g.target), ["3".repeat(64)]);
     store.done("1".repeat(64), { id: "3".repeat(64), key: "4".repeat(64), name: "C", kind: "desktop" });
     assert.deepEqual([store.pending(), store.offers("1".repeat(64))], [[], [{ id: "3".repeat(64), key: "4".repeat(64), name: "C", kind: "desktop" }]]);
     assert.deepEqual(createGrants({ dir, now: () => clock }).offers("1".repeat(64)).length, 1, "read again from the file");

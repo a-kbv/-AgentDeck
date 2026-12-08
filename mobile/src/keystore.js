@@ -87,9 +87,11 @@ export function nativeBiometric(texts) {
       const r = await SecureStore.biometry();
       return { available: r?.available === true, kind: ["face", "fingerprint"].includes(r?.kind) ? r.kind : "", reason: String(r?.reason || "") };
     },
-    async authenticate() {
-      await SecureStore.authenticate(texts());
-      return true;
+    // -> the device's name for its set of fingerprints / faces (lock.js keeps it and compares). bind: this set is
+    // the one from now on. A native part that names no set is not taken at its word: no pass.
+    async authenticate({ bind = false } = {}) {
+      const r = await SecureStore.authenticate({ ...texts(), bind });
+      return typeof r?.state === "string" ? r.state : "";
     }
   };
 }

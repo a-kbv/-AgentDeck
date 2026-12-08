@@ -10,10 +10,8 @@ import { iconBtn } from "../icons.js";
 import { header } from "./parts.js";
 import { renderMarkdown } from "../markdown.js";
 import { bytesText, failure } from "../files.js";
+import { IMAGE_PIXELS } from "../picture.js";
 
-// A picture is capped by its bytes, and a few bytes can stand for a great many pixels: one of more than this is not
-// drawn (64 megapixels are 256 MB once decoded - above any phone camera's photo).
-const IMAGE_PIXELS = 64e6;
 const DOUBLE_MS = 320, ZOOM_MAX = 6; // ZOOM_MAX: of the picture's own size, or of the screen's width if that is more
 
 // A .sheet-backdrop of its own: Back and Escape close it (close() is also what main.js's click on it does).

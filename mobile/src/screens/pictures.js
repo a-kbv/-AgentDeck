@@ -17,9 +17,10 @@ import { header, wireBack } from "./parts.js";
 import { createRemoteFiles, bytesText, kindOf, failure } from "../files.js";
 import { nativeFiles } from "../files-native.js";
 import { createSessionPictures, createQueue, sigOf, thumbByItself } from "../session-pictures.js";
-import { thumbnail } from "../picture.js";
+import { thumbnail, drawable } from "../picture.js";
 import { openViewer } from "./viewer.js";
 
+const SIGN = "sign"; // in place of a thumbnail's address: the picture is there, but is not made small - its sign stands
 const RELOAD_MS = 5000; // the list is asked again at most this often
 
 export function render(el, ctx, p) {
@@ -31,6 +32,9 @@ export function render(el, ctx, p) {
   const thumbs = createQueue(async key => {
     const pic = await pics.picture(key);
     if (!pic) return "";
+    // Not one of more pixels than the viewer draws (a few bytes can say a great many), nor one whose size its bytes
+    // do not say: the tile keeps the picture's sign, and a tap answers as the viewer does.
+    if (!drawable(pic.bytes)) return SIGN;
     const small = await thumbnail(new Blob([pic.bytes], { type: pic.type })).catch(() => null);
     return small ? URL.createObjectURL(small) : "";
   });
@@ -55,7 +59,7 @@ export function render(el, ctx, p) {
   const thumbOf = key => body.querySelector(`.pic[data-key="${CSS.escape(key)}"] .pic-thumb`);
   function thumbCame(key, url) {
     // The screen was left while it was on its way: nobody will draw it.
-    if (left) { if (url) URL.revokeObjectURL(url); return; }
+    if (left) { if (url && url !== SIGN) URL.revokeObjectURL(url); return; }
     urls.set(key, url);
     show(key, url);
   }
@@ -68,6 +72,7 @@ export function render(el, ctx, p) {
     const thumb = thumbOf(key), tile = thumb?.parentElement;
     if (!thumb) return;
     if (!url) { tile.classList.add("gone"); thumb.innerHTML = `<small>${esc(t("pictures.gone"))}</small>`; return; }
+    if (url === SIGN) { thumb.innerHTML = icon("image"); return; }
     thumb.innerHTML = `<img alt="" draggable="false">`;
     thumb.firstElementChild.src = url;
   }
@@ -164,6 +169,6 @@ export function render(el, ctx, p) {
     watcher.disconnect();
     thumbs.clear();
     viewer?.close();
-    for (const url of urls.values()) if (url) URL.revokeObjectURL(url);
+    for (const url of urls.values()) if (url && url !== SIGN) URL.revokeObjectURL(url);
   };
 }

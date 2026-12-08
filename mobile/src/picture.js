@@ -40,8 +40,46 @@ export async function shrink(file) {
   } finally { bmp.close?.(); }
 }
 
+// A picture is capped by its bytes, and a few bytes can stand for a great many pixels: one of more than this is not
+// drawn (64 megapixels are 256 MB once decoded - above any phone camera's photo).
+export const IMAGE_PIXELS = 64e6;
+// The pixels a picture's file says it has, read from its first bytes - before anything is decoded (a small PNG can
+// say it is 30000 x 30000). bytes: a Uint8Array of the file, or of its start. -> { w, h }, or null for what is not a
+// PNG, JPEG, GIF or WebP, or is cut short of where the size stands.
+export function pictureSize(bytes) {
+  const b = bytes, n = b?.length || 0;
+  const be16 = i => (b[i] << 8) | b[i + 1], le16 = i => b[i] | (b[i + 1] << 8), le24 = i => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
+  const be32 = i => b[i] * 0x1000000 + ((b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]);
+  const is = (i, s) => i + s.length <= n && [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+  const size = (w, h) => (w > 0 && h > 0 ? { w, h } : null);
+  if (n >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && is(12, "IHDR")) return size(be32(16), be32(20));
+  if (n >= 10 && (is(0, "GIF87a") || is(0, "GIF89a"))) return size(le16(6), le16(8));
+  if (n >= 30 && is(0, "RIFF") && is(8, "WEBP")) {
+    if (is(12, "VP8X")) return size(1 + le24(24), 1 + le24(27));
+    if (is(12, "VP8L") && b[20] === 0x2f) return size(1 + (((b[22] & 0x3f) << 8) | b[21]), 1 + (((b[24] & 0x0f) << 10) | (b[23] << 2) | (b[22] >> 6)));
+    if (is(12, "VP8 ") && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return size(le16(26) & 0x3fff, le16(28) & 0x3fff);
+    return null;
+  }
+  if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    // The segments one after another, to the frame's header (SOF0-15, which are not the tables DHT, JPG and DAC).
+    for (let i = 2; i + 3 < n;) {
+      if (b[i] !== 0xff) return null;
+      const m = b[i + 1];
+      if (m === 0xff) { i++; continue; }
+      if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { i += 2; continue; }
+      if (m === 0xd9 || m === 0xda) return null;
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return i + 8 < n ? size(be16(i + 7), be16(i + 5)) : null;
+      i += 2 + be16(i + 2);
+    }
+  }
+  return null;
+}
+// May it be drawn: its size is known and within what is drawn.
+export const drawable = bytes => { const s = pictureSize(bytes); return Boolean(s) && s.w * s.h <= IMAGE_PIXELS; };
+
 // A picture made small for a list (the session's pictures, screens/pictures.js): its longer side at most `side` px,
 // as a JPEG over the viewer's dark ground where it was clear. -> a Blob; a picture the WebView cannot draw rejects.
+// The picture is decoded whole for it: the caller looks at its size first (drawable).
 export async function thumbnail(blob, side = 360) {
   const bmp = await createImageBitmap(blob);
   try {

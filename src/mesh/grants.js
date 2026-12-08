@@ -50,6 +50,8 @@ function createGrants({ dir, now = Date.now, ttlMs = GRANT_TTL_MS }) {
       while (grants.length > MAX_GRANTS) grants.shift();
       changed();
     },
+    // Is the phone still meant to reach that computer (a grant may go while it is being carried out).
+    has(phone, target) { return grants.some(g => g.phone === phone && g.target === target && g.expires > now()); },
     // The grants waiting for the computer `target` (all of them when omitted).
     pending(target) {
       if (prune()) save();
@@ -68,11 +70,13 @@ function createGrants({ dir, now = Date.now, ttlMs = GRANT_TTL_MS }) {
       grants = grants.filter(g => !(g.phone === phone && g.target === target));
       if (grants.length !== before) changed();
     },
-    // What the phone is owed. got: the ids it has by now - those offers are done with.
-    offers(phone, got = []) {
-      const has = new Set(got), before = offers.length;
+    // What the phone is owed. got: the ids it has by now - those offers are done with. not: the computers its user
+    // forgot there - nothing is offered of them, and no promise for them is carried out.
+    offers(phone, got = [], not = []) {
+      const has = new Set([...got, ...not]), no = new Set(not), before = offers.length + grants.length;
       offers = offers.filter(o => !(o.phone === phone && has.has(o.node.id)));
-      if (prune() || offers.length !== before) save();
+      grants = grants.filter(g => !(g.phone === phone && no.has(g.target)));
+      if (prune() || offers.length + grants.length !== before) save();
       return offers.filter(o => o.phone === phone).map(o => ({ ...o.node }));
     },
     // A phone forgotten here is owed nothing and is vouched for nowhere; a computer forgotten here is neither a

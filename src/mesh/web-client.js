@@ -21,6 +21,8 @@
 //   name, version: what the nodes are told about the phone (name at most 60 characters).
 //   onPeersChanged(peers): called with the whole list after every change (pairing, forgetting, a node that forgot the
 //     phone, a node's new name) - save it. It may hand back a promise that says how the saving went.
+//   refused: the computers the user forgot here, as last handed to onRefusedChanged: [{ id, at }] - none of them is
+//     taken back on another computer's word (takeOffers); onRefusedChanged(list): save it (nothing secret).
 //   log(line): diagnostics (no secrets).
 //
 // client.id, client.key: the phone's node id and public key (hex).
@@ -50,7 +52,7 @@
 //   A forwarded port's stream frames (docs/PORT-FORWARDING.md) go and come as any binary frame; their credit window
 //   keeps what waits far below MAX_BACKLOG. client.buffered(id) -> the bytes of the link to that node still waiting
 //   here to go out: through a hub, the tunnel's backlog (the one MAX_BACKLOG closes the link on).
-// client.online(id) -> boolean. client.forget(id): tells the node (when online) and drops it.
+// client.online(id) -> boolean. client.forget(id, { tell, refuse }): tells the node (when online) and drops it.
 // client.retryNow({ drop }): every paired node that is not linked is dialled now rather than at its next backoff step
 //   (up to 30 s; the backoff starts again from 2 s); links that are up stay. drop: ids whose link is up but found dead
 //   (a probe that went unanswered) - those links are closed first and dialled again with the rest.
@@ -73,6 +75,7 @@ const { createLink, PROTOCOL, LEVEL, outdated } = require("./protocol");
 const { bytesToHex, randomBytes, concatBytes } = require("@noble/hashes/utils");
 
 const ID = /^[0-9a-f]{64}$/;
+const REFUSE_MS = 31 * 24 * 60 * 60 * 1000; // a day over what a computer keeps a promise for (grants.js GRANT_TTL_MS)
 const RECONNECT_MIN_MS = 2000, RECONNECT_MAX_MS = 30000;
 const CONNECT_TIMEOUT_MS = 10000, HELLO_TIMEOUT_MS = 10000, PAIR_TIMEOUT_MS = 20000;
 const MAX_HOPS = 8, MAX_TUNNELS = 32;
@@ -108,7 +111,7 @@ function cleanPeer(p) {
     address, port: address ? port : 0, pairedAt: Number(p.pairedAt) || 0 };
 }
 
-function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phone", version = "", onPeersChanged = () => {}, log = () => {} }) {
+function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phone", version = "", refused: refusedBefore = [], onPeersChanged = () => {}, onRefusedChanged = () => {}, log = () => {} }) {
   noise.createHandshake({ initiator: true, s: keypair }); // throws on a keypair that does not hold together
   const selfKey = bytesToHex(keypair.publicKey), selfId = noise.idOf(keypair.publicKey);
   const out = webLink.emitter();
@@ -122,6 +125,20 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
   let running = false, paused = false;
   name = String(name).slice(0, 60);
   for (const p of Array.isArray(initial) ? initial : []) { const c = cleanPeer(p); if (c && c.id !== selfId) peers.set(c.id, c); }
+
+  // The computers the user forgot on this phone: id -> when. A computer that still holds a promise for one of them
+  // (grants.js: it was off since, or its offer was never taken) would bring it back by itself, and Forget would not
+  // have held. Kept for as long as such a promise lives, and until the user pairs with that computer again.
+  const refused = new Map();
+  for (const r of Array.isArray(refusedBefore) ? refusedBefore : []) if (ID.test(r?.id) && Number.isFinite(r.at)) refused.set(r.id, r.at);
+  const refusedSaved = () => { try { onRefusedChanged([...refused].map(([id, at]) => ({ id, at }))); } catch (e) { log(`saving the refusals failed: ${e?.message || e}`); } };
+  function refusals() {
+    let gone = false;
+    for (const [id, at] of refused) if (Date.now() - at > REFUSE_MS || at > Date.now() + REFUSE_MS) gone = refused.delete(id) || gone;
+    if (gone) refusedSaved();
+    return [...refused.keys()];
+  }
+  const accept = id => { if (refused.delete(id)) refusedSaved(); };
 
   // lastSave: how the last saving went, where the caller says (onPeersChanged may hand back a promise) - takeOffers
   // waits for it before a computer is told that the phone has what it was offered.
@@ -332,12 +349,15 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
     if (asking.has(id)) { asking.set(id, true); return; }
     asking.set(id, false);
     try {
-      const offered = await c.link.call("peers.offers", { got: have() }, { timeout: 10000 });
+      // not: what the user forgot here - that computer drops its promise for them. They stand in `got` as well: an
+      // AgentDeck that does not know `not` yet drops at least the offer.
+      const said = () => { const not = refusals(); return { got: [...have(), ...not].slice(0, 256), not: not.slice(0, 256) }; };
+      const offered = await c.link.call("peers.offers", said(), { timeout: 10000 });
       if (conns.get(id) !== c || !running) return;
       let news = false;
       for (const x of Array.isArray(offered) ? offered.slice(0, 64) : []) {
         const p = cleanPeer({ ...x, address: "", port: 0, pairedAt: Date.now() });
-        if (!p || p.id === selfId) continue;
+        if (!p || p.id === selfId || refused.has(p.id)) continue;
         if (peers.has(p.id)) { if (unkept.has(p.id)) news = true; continue; }
         log(`${p.name || p.id.slice(0, 8)} added on the word of ${c.info.name || id.slice(0, 8)}`);
         unkept.add(p.id);
@@ -351,7 +371,7 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
         if (conns.get(id) !== c || !running) return;
       }
       // Said back, so that the computer need not keep what the phone has by now.
-      if (Array.isArray(offered) && offered.length) c.link.call("peers.offers", { got: have() }, { timeout: 10000 }).catch(() => {});
+      if (Array.isArray(offered) && offered.length) c.link.call("peers.offers", said(), { timeout: 10000 }).catch(() => {});
     } catch {} finally {
       const again = asking.get(id);
       asking.delete(id);
@@ -511,6 +531,7 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
     const want = expected(opts);
     const p = await pairOver(await openDirect(address.replace(/^\[|\]$/g, ""), port), code, want);
     log(`paired with ${p.name || p.id.slice(0, 8)} at ${address}:${port}`);
+    accept(p.id);
     return keep({ ...p, address: address.replace(/^\[|\]$/g, ""), port, pairedAt: Date.now() });
   }
   async function pairVia(id, code, opts) {
@@ -520,12 +541,14 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
     if (!r.web) throw failure("nodeOutdated", "That computer, or one on the way to it, needs an AgentDeck update.");
     const p = await pairOver(await openTunnel(r), code, want);
     log(`paired with ${p.name || id.slice(0, 8)} via ${r.path[0].slice(0, 8)}`);
+    accept(p.id);
     return keep({ ...p, address: "", port: 0, pairedAt: Date.now() });
   }
 
   // ---------- forgetting ----------
-  // tell: the node hears it first (and forgets the phone).
-  function forget(id, { tell = true } = {}) {
+  // tell: the node hears it first (and forgets the phone). refuse: the user's own Forget - the computer is not taken
+  // back on another's word (refused), and the computers linked now are told at once to drop what they hold for it.
+  function forget(id, { tell = true, refuse = false } = {}) {
     const c = conns.get(id), had = peers.delete(id);
     clearRetry(id);
     errors.delete(id);
@@ -534,6 +557,11 @@ function createWebClient({ WebSocket, keypair, peers: initial = [], name = "Phon
       c.link.close(1000, "forgotten");
     }
     if (had) { saved(); emitNodes(); out.emit("routes", routes()); }
+    if (refuse && ID.test(id)) {
+      refused.set(id, Date.now());
+      refusedSaved();
+      for (const other of conns.keys()) takeOffers(other);
+    }
     return had;
   }
   const drop = id => { forget(id, { tell: false }); };

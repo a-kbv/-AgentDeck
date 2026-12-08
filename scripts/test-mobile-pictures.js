@@ -190,5 +190,25 @@ const rejects = async (job, code, why) => assert.equal(await job.then(() => "", 
   const failing = createSessionPictures({ provider: { request: async () => { throw Object.assign(new Error("x"), { code: "unknownMethod" }); } }, node: "n1", agent: "Claude", id: "s1" });
   assert.equal((await failing.list()).state, "update", "an older AgentDeck there is said so, not thrown");
 
+  // ---------- a picture's size, from its first bytes ----------
+  const { pictureSize, drawable, IMAGE_PIXELS } = await import(src("picture.js"));
+  const u32 = v => [v >>> 24, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const pngOf = (w, h) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, ...u32(w), ...u32(h), 8, 6, 0, 0, 0]);
+  assert.deepEqual(pictureSize(pngOf(640, 480)), { w: 640, h: 480 });
+  assert.deepEqual(pictureSize(pngOf(30000, 30000)), { w: 30000, h: 30000 });
+  assert.deepEqual([drawable(pngOf(8000, 8000)), drawable(pngOf(30000, 30000)), 8000 * 8000 <= IMAGE_PIXELS], [true, false, true], "a small file of very many pixels is not drawn");
+  assert.deepEqual(pictureSize(Uint8Array.from([...Buffer.from("GIF89a"), 0x20, 0x03, 0x58, 0x02])), { w: 800, h: 600 });
+  // A JPEG: an APP0 segment and a table come before the frame's header.
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc4, 0, 3, 9, 0xff, 0xc2, 0, 11, 8, 0x0b, 0xb8, 0x0f, 0xa0, 3, 0, 0]);
+  assert.deepEqual(pictureSize(jpeg), { w: 4000, h: 3000 });
+  const riff = (kind, rest) => Uint8Array.from([...Buffer.from("RIFF"), 0, 0, 0, 0, ...Buffer.from("WEBP"), ...Buffer.from(kind), 0, 0, 0, 0, ...rest]);
+  assert.deepEqual(pictureSize(riff("VP8X", [0, 0, 0, 0, 0xff, 0x03, 0, 0xff, 0x01, 0, 0, 0])), { w: 1024, h: 512 });
+  assert.deepEqual(pictureSize(riff("VP8 ", [0, 0, 0, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01, 0, 0])), { w: 640, h: 480 });
+  assert.deepEqual(pictureSize(riff("VP8L", [0x2f, 0x7f, 0xc2, 0x77, 0x00, 0, 0, 0, 0, 0, 0, 0])), { w: 640, h: 480 });
+  for (const not of [new Uint8Array(0), Uint8Array.from(Buffer.from("<svg xmlns=")), pngOf(640, 480).slice(0, 20), jpeg.slice(0, 16), pngOf(0, 480), Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])]) {
+    assert.equal(pictureSize(not), null);
+    assert.equal(drawable(not), false, "what does not say its size is not drawn");
+  }
+
   console.log("mobile pictures: the path under a tap, the paths asked about, a session's list as it may be drawn, thumbnails one at a time, a picture's bytes - passed");
 })().catch(e => { console.error(e); process.exit(1); });

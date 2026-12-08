@@ -29,12 +29,16 @@ const DEAD = new Set(["timeout", "closed", "offline"]);
 export function createRelayProvider({ WebSocket = globalThis.WebSocket, keypair, peers = [], name = "Phone", version = "", meta = {}, onPeersChanged = () => {}, onMetaChanged = () => {}, log = () => {} }) {
   const ev = emitter();
   let started = false, pairing = 0;
-  const info = { ...meta };
+  // meta.refused: the computers forgotten here (web-client.js) - beside the nodes' entries, which go with their node.
+  const { refused: refusedBefore = [], ...known } = meta || {};
+  const info = { ...known };
+  let refused = Array.isArray(refusedBefore) ? refusedBefore : [];
+  const metaNow = () => ({ ...info, ...(refused.length ? { refused } : {}) });
 
   const touchMeta = (id, patch) => {
     const before = JSON.stringify(info[id] || {});
     info[id] = { ...info[id], ...patch };
-    if (JSON.stringify(info[id]) !== before) { try { onMetaChanged({ ...info }); } catch {} }
+    if (JSON.stringify(info[id]) !== before) { try { onMetaChanged(metaNow()); } catch {} }
   };
 
   // One web client for the provider's life: wake and a new name act on its links (retryNow, setName) rather than
@@ -46,9 +50,11 @@ export function createRelayProvider({ WebSocket = globalThis.WebSocket, keypair,
       // How the saving went is handed on (web-client.js waits for it before it says a computer's offer is taken).
       let kept;
       try { kept = onPeersChanged(list); } catch (e) { kept = Promise.reject(e); kept.catch(() => {}); }
-      try { onMetaChanged({ ...info }); } catch {}
+      try { onMetaChanged(metaNow()); } catch {}
       return kept;
-    }
+    },
+    refused,
+    onRefusedChanged: list => { refused = list; try { onMetaChanged(metaNow()); } catch {} }
   });
   client.on("nodes", list => {
     for (const n of list) if (n.status === "online") touchMeta(n.id, { lastSeen: Date.now(), ...(n.relayOnly ? { relay: true } : {}) });
@@ -170,7 +176,8 @@ export function createRelayProvider({ WebSocket = globalThis.WebSocket, keypair,
     // Is the node linked now; and how many bytes of its link still wait here to go out (web-client.js buffered).
     online: id => client.online(id),
     buffered: id => client.buffered(id),
-    async forget(id) { client.forget(id); },
+    // The user's Forget: not taken back on another computer's word either (web-client.js refused).
+    async forget(id) { client.forget(id, { refuse: true }); },
     // The app is in the background: no dialling until wake().
     pause() { if (started) client.pause(); },
     wake,

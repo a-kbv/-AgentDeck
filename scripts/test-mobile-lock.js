@@ -17,7 +17,14 @@ const { pathToFileURL } = require("node:url");
   const { createLock, waitAfter, validPin, GRACES, FREE_TRIES } = await import(pathToFileURL(path.join(__dirname, "../mobile/src/lock.js")).href);
   let clock = 1_800_000_000_000, kept = null, writes = 0;
   let bio = { available: true, kind: "fingerprint", reason: "" }, bioAnswer = true, bioAsked = 0, during = null;
-  const plugin = { available: async () => bio, authenticate: async () => { bioAsked++; during?.(); return bioAnswer; } };
+  // enrolled: the device's name for its set of fingerprints; binds: how often that set was made the one to go by.
+  let enrolled = "set-1", binds = 0, changedSaid = false;
+  const plugin = { available: async () => bio, authenticate: async ({ bind = false } = {}) => {
+    bioAsked++; during?.();
+    if (bind) binds++;
+    if (changedSaid && !bind) throw Object.assign(new Error("changed"), { code: "changed" });
+    return bioAnswer ? enrolled : "";
+  } };
   // iterations: 2 - the test is not about how slow the hash is.
   // The salt is made up too (a counter): what is kept is the same at every run, so that looking for the PIN's digits
   // in it cannot fail by chance.
@@ -46,7 +53,7 @@ const { pathToFileURL } = require("node:url");
   assert.deepEqual(lock.state(), { set: true, locked: false, len: 4, bio: false, after: 0, waitMs: 0, left: FREE_TRIES }, "set, and the app stays open; it locks at once unless told otherwise");
   assert.ok(!kept.includes("4821"), "the PIN itself is not kept");
   const first = JSON.parse(kept);
-  assert.deepEqual(Object.keys(first).sort(), ["after", "bio", "fails", "hash", "iter", "len", "salt", "until", "v"]);
+  assert.deepEqual(Object.keys(first).sort(), ["after", "bio", "bioState", "fails", "hash", "iter", "len", "salt", "until", "v"]);
   await lock.setPin("4821");
   assert.notEqual(JSON.parse(kept).hash, first.hash, "a new salt every time");
 
@@ -115,7 +122,7 @@ const { pathToFileURL } = require("node:url");
   assert.equal(lock.state().bio, false);
   bioAnswer = true;
   assert.equal(await lock.setBio(true), true);
-  assert.deepEqual([lock.state().bio, bioAsked], [true, 2]);
+  assert.deepEqual([lock.state().bio, bioAsked, binds, JSON.parse(kept).bioState], [true, 2, 2, "set-1"], "turned on with the set of fingerprints the device has now");
   // The device's prompt takes the app "away" (Face ID): with "at once" that must not lock it again, nor after it.
   await lock.setAfter(0);
   lock.lockNow();
@@ -148,6 +155,39 @@ const { pathToFileURL } = require("node:url");
   assert.equal(await lock.biometric(), true);
   assert.deepEqual([rechecks, lock.back()], [1, false]);
   during = null;
+  // Another finger was added on the device (by whoever knows the device's own code): it opens nothing, and the
+  // fingerprint is off until the PIN turns it on again - however the device says it (another set, or "changed").
+  for (const how of ["set", "said"]) {
+    if (how === "set") enrolled = "set-2"; else changedSaid = true;
+    lock.lockNow();
+    assert.equal(await lock.tryBiometric(), false, `a finger added since (${how}) does not unlock`);
+    assert.deepEqual([lock.state().locked, lock.state().bio, JSON.parse(kept).bio, JSON.parse(kept).bioState], [true, false, false, ""]);
+    const asked = bioAsked;
+    assert.equal(await lock.tryBiometric(), false);
+    assert.equal(bioAsked, asked, "off: not asked again");
+    await lock.tryPin("4821");
+    changedSaid = false;
+    assert.equal(await lock.setBio(true), true, "turned on again by the owner, for the set as it is now");
+    assert.equal(JSON.parse(kept).bioState, enrolled);
+  }
+  assert.equal(await lock.biometric(), true);
+  // A record that says "on" of no set (kept before sets were), or a plugin that names none: off, never a pass.
+  {
+    const before = kept;
+    kept = JSON.stringify({ ...JSON.parse(kept), bioState: undefined });
+    const old = make();
+    assert.equal((await old.load()).bio, false, "on, but of no set: off");
+    assert.equal(await old.tryBiometric(), false);
+    kept = before;
+    const mute = make({ available: async () => bio, authenticate: async () => true });
+    await mute.load();
+    await mute.tryPin("4821");
+    assert.equal(await mute.biometric(), false, "a pass that names no set is no pass");
+    assert.equal(mute.state().bio, true, "nor a reason to turn it off: nothing was said");
+    kept = before;
+    await lock.load();
+    await lock.tryPin("4821");
+  }
   // A prompt that throws (cancelled, locked out) is a no.
   const throwing = make({ available: async () => bio, authenticate: async () => { throw new Error("cancelled"); } });
   await throwing.load();
@@ -159,7 +199,7 @@ const { pathToFileURL } = require("node:url");
   await assert.rejects(lock.setBio(true), code("noBiometric"));
   assert.equal((await lock.biometry()).reason, "notEnrolled");
   const bare = make(null);
-  kept = JSON.stringify({ ...JSON.parse(kept), bio: true });
+  kept = JSON.stringify({ ...JSON.parse(kept), bio: true, bioState: "set-1" });
   await bare.load();
   assert.deepEqual(await bare.biometry(), { available: false, kind: "", reason: "none" });
   assert.equal(await bare.tryBiometric(), false);
